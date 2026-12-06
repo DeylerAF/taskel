@@ -1,0 +1,112 @@
+# Desktop bundles of Taskel for Linux, Windows and macOS (docs/milestones/M7-closing.md, Packaging and CI). They are built with
+# tauri-apps/tauri-action from the Tauri project in app/ (the shell of milestone M7-B). Runs on a version tag or by hand.
+#
+# The bundles are unsigned: no signing key is configured here. A tag makes a draft release, which a person checks before it is
+# published; a run by hand only uploads the bundles as workflow artifacts. The Linux job installs the packages of Tauri's
+# prerequisites (WebKitGTK 4.1 and the appindicator used by the tray icon). The Linux package of scripts/gate.sh bundle (a .deb) is
+# built by the gate on a machine that has the nested-compositor harness; this workflow only builds and uploads.
+#
+# Write access is confined to the release job (milestone M7 review): the bundle jobs build with read access only and keep no
+# repository credential, because they run the package managers and the build scripts of the project. The release job downloads the
+# artifacts and creates the draft release, or adds to a draft that exists; a published release is never changed (milestone M7 review,
+# second read). Every action is pinned to a full commit SHA, with its version in a comment.
+#
+# Verified on GitHub: its first run by hand (43916279776, 2026-11-16) built every bundle: Linux .deb, .rpm and AppImage, Windows
+# NSIS and MSI, and macOS .dmg and .app for Apple silicon only (macos-latest is arm64; an Intel or universal build needs its own target).
+name: desktop
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: bundle ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the packages of Tauri's prerequisites on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+
+      - name: Install the web app's dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the bundles (unsigned)
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        with:
+          projectPath: app
+          uploadWorkflowArtifacts: true
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+
+  release:
+    name: draft release
+    # Only a tag makes a release; a run by hand stops after the bundles.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Download the bundles of every platform
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: bundles
+
+      - name: Create the draft release with the bundles (unsigned)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find bundles -type f -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no bundle was downloaded" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A release that exists is changed only while it is a draft, which a person has not published yet. A published one is never
+            # changed by a run, and an upload never replaces a file of the draft (milestone M7 review, second read).
+            draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+            if [ "$draft" != "true" ]; then
+              echo "the release $TAG is already published: this workflow does not change it" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --draft \
+              --title "Taskel $TAG" --notes "Unsigned builds. Check them before the release is published."
+          fi

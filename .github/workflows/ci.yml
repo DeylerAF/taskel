@@ -1,0 +1,72 @@
+# Continuous integration of Taskel: the `all` gate (scripts/gate.sh all: the server with its tests and the web app), on a
+# fresh Ubuntu runner with a PostgreSQL 18 service container (docs/milestones/M7-closing.md, Packaging and CI).
+#
+# The gate starts its own development container as well (server-test runs `docker compose up -d --wait db`, as on a laptop); the
+# tests reach the database through DATABASE_URL, which this job points at the service. The two do not clash: the service listens
+# on port 5432 of the runner, the development container on 54329.
+# Every action is pinned to a full commit SHA with its version in a comment, and the checkout keeps no repository credential (milestone
+# M7 review).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  all:
+    name: gate all
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: qdesk
+          POSTGRES_PASSWORD: qdesk_dev
+          POSTGRES_DB: taskel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qdesk -d taskel"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://qdesk:qdesk_dev@127.0.0.1:5432/taskel
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm first: actions/setup-node reads the cache of pnpm, which must already be installed. The version comes from the
+      # "packageManager" field of package.json.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Install the web app's dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the gate
+        run: scripts/gate.sh all

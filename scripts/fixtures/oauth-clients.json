@@ -1,0 +1,10 @@
+{
+  "https://gate-client.example/taskel/client.json": {
+    "client_id": "https://gate-client.example/taskel/client.json",
+    "client_name": "Gate test client",
+    "redirect_uris": ["http://localhost/callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }
+}

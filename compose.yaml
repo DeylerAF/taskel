@@ -1,0 +1,27 @@
+# Development database for Taskel (SPEC sections 1, 2 and 6).
+# Start it with `pnpm db:up`. Published on loopback only; credentials are development defaults.
+name: taskel
+
+services:
+  db:
+    image: postgres:18
+    container_name: taskel-db
+    environment:
+      POSTGRES_USER: qdesk
+      POSTGRES_PASSWORD: qdesk_dev
+      POSTGRES_DB: taskel
+    ports:
+      - "127.0.0.1:54329:5432"
+    # The postgres:18 image declares VOLUME /var/lib/postgresql and keeps its data in
+    # /var/lib/postgresql/18/docker, so the named volume must be mounted at /var/lib/postgresql.
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qdesk -d taskel"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  db-data:

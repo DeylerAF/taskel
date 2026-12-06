@@ -1,0 +1,14 @@
+packages:
+  - app
+
+# Build scripts of dependencies. Only `false` entries: the web app needs no native build
+# (images are unoptimized, so sharp is not used; unrs-resolver ships prebuilt bindings).
+allowBuilds:
+  sharp: false
+  unrs-resolver: false
+
+# Security fixes of transitive dev dependencies (Dependabot alerts of 2026-12-06): eslint's cross-spawn and
+# typescript-eslint's minimatch. Remove an entry once the parent package depends on a fixed version itself.
+overrides:
+  cross-spawn@>=7.0.0 <7.1.1: 7.1.2
+  minimatch@>=7.0.0 <11.0.8: 11.0.10

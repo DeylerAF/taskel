@@ -1,0 +1,15 @@
+# Cargo workspace of Taskel (SPEC sections 3 and 5). `app/src-tauri` is the desktop shell (M0-C); it stays out of
+# the default members, so a plain `cargo test` never needs the WebKitGTK development packages.
+[workspace]
+resolver = "3"
+members = ["server", "server/standin", "app/src-tauri"]
+default-members = ["server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[profile.dev]
+debug = "line-tables-only"

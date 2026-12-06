@@ -1,0 +1,26 @@
+# What the image builds from (Dockerfile, milestone M7-A). An allow-list: nothing is sent to the builder unless it is named here,
+# so no .env file, no secret, no local build output and no git history can reach a stage.
+**
+!Dockerfile
+!.dockerignore
+!Cargo.toml
+!Cargo.lock
+!.cargo/**
+!server/**
+!app/**
+!app/src-tauri/**
+!package.json
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+
+# Build output, dependencies and local state inside the folders that are sent.
+**/target
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+app/e2e
+app/src-tauri/gen
+app/src-tauri/target

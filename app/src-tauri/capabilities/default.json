@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main window, every build: the shell's own commands (M7-B) and the one event the page listens to, the tray's clicks. The page calls the server with fetch and uses no other Tauri API, so no other core permission is granted.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-desktop-load",
+    "allow-server-set",
+    "allow-token-set",
+    "allow-token-clear",
+    "allow-tray-set-timer",
+    "allow-save-download"
+  ]
+}

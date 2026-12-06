@@ -1,0 +1,14 @@
+[package]
+name = "taskel-standin"
+description = "Scripted stand-in of the model providers for the gates: never part of the server binary, listens on 127.0.0.1 only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = "0.8.9"
+clap = { version = "4.6.7", features = ["derive"] }
+futures-util = "0.3.34"
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }

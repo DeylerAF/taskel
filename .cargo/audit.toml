@@ -1,0 +1,8 @@
+# cargo-audit settings of this repository (scripts/audit.sh, the gate part `audit`).
+
+[advisories]
+# RUSTSEC-2026-0459 (libsqlite3-sys, SQLite CVE-2026-119375). The crate is only a lockfile entry of sqlx's optional SQLite
+# driver: sqlx runs with default-features = false and only `postgres`, so the crate is not compiled. `cargo tree -i
+# libsqlite3-sys --workspace` prints nothing, and scripts/audit.sh fails if that ever changes. Remove this entry once the
+# lockfile no longer names libsqlite3-sys, or once the crate is upgraded past the fix.
+ignore = ["RUSTSEC-2026-0459"]

@@ -1,0 +1,56 @@
+# A production-style compose file for one installation of Taskel (docs/deploy.md; milestone M7-A). It is an example: copy it to
+# compose.prod.yaml beside a file named .env that the operator writes, and never put a real secret into this file.
+#
+#   cp compose.prod.example.yaml compose.prod.yaml
+#   # .env (not committed): POSTGRES_PASSWORD=<64 hexadecimal characters, from: openssl rand -hex 32>
+#   #                       TASKEL_PUBLIC_URL=https://desk.example.com    (the address the team opens, reached through the proxy)
+#   # The password goes into DATABASE_URL as it is, so it must be hexadecimal: a / ? or # in it makes the server refuse to start.
+#   docker compose -f compose.prod.yaml up -d --build
+#
+# The server is published on 127.0.0.1 only. Put a reverse proxy with TLS in front of it (docs/deploy.md). The database is not
+# published at all: it is reachable from the server on the compose network only.
+name: taskel-prod
+
+services:
+  db:
+    image: postgres:18.7-trixie@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: qdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: taskel
+    # The postgres image keeps its data below /var/lib/postgresql, as compose.yaml of the development database notes.
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qdesk -d taskel"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: taskel:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://qdesk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/taskel
+      TASKEL_PUBLIC_URL: ${TASKEL_PUBLIC_URL:?set TASKEL_PUBLIC_URL in .env, the https address of the team}
+      # The server listens on every interface inside this container, and speaks plain HTTP. The reverse proxy on this host ends TLS and
+      # forwards to the port below: this line is the operator's confirmation of that, without which the server refuses to start.
+      TASKEL_TLS_PROXY: "1"
+      # The attachments, the key file of the provider keys and nothing else live in this volume.
+      TASKEL_DATA_DIR: /var/lib/taskel/data
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - app-data:/var/lib/taskel/data
+
+volumes:
+  db-data:
+  app-data:

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "smoke",
+  "description": "Smoke builds only (`--features smoke`, scripts/desktop-smoke.sh): the one command that the /smoke/ page calls. build.rs reads this file in those builds and no other.",
+  "windows": ["main"],
+  "permissions": ["allow-smoke-report"]
+}

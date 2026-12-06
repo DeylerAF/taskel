@@ -1,0 +1,24 @@
+[package]
+name = "taskel-desktop"
+description = "Taskel desktop shell: the exported Next.js app in a Tauri v2 window (SPEC section 5)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The desktop smoke proof (docs/milestones/M1-identity.md, M1-F; docs/milestones/M7-closing.md, Desktop). scripts/desktop-smoke.sh
+# builds with `--features smoke`, which adds the one command the /smoke/ page calls. Normal builds have no such command.
+smoke = []
+
+[dependencies]
+# The tray is a core feature of Tauri, not a plugin (docs/research/tauri-next.md).
+tauri = { version = "2.12.5", features = ["tray-icon"] }
+# The OS keyring (M7-B). Its default `v1` build talks to the Secret Service over pure-Rust D-Bus on Linux (no libdbus), the
+# Keychain on macOS and the Credential Manager on Windows, so it builds without system packages.
+keyring = "4.2.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }

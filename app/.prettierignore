@@ -1,0 +1,9 @@
+.next
+out
+node_modules
+next-env.d.ts
+# Tauri writes its generated schemas and target output here during a build (SPEC section 5).
+src-tauri/gen
+src-tauri/target
+# Generated from the Rust DTOs by scripts/gen-types.sh; never edited by hand.
+src/types/api

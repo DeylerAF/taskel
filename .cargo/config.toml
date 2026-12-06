@@ -1,0 +1,9 @@
+# Cargo settings of this repository (SPEC section 3).
+
+[env]
+# `cargo test` runs the ts-rs export tests. Without this default they write into server/bindings. The frontend types
+# belong in app/src/types/api, which only scripts/gen-types.sh writes, so plain test runs export under target/ instead.
+# This is a default only: scripts/gen-types.sh sets the variable itself.
+TS_RS_EXPORT_DIR = { value = "target/ts-rs", relative = true }
+# i64 and u64 become JSON numbers, not BigInt. JavaScript reads JSON numbers exactly up to 2^53.
+TS_RS_LARGE_INT = "number"

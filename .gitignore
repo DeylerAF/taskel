@@ -1,0 +1,22 @@
+# Rust
+/target/
+
+# Node / Next.js
+node_modules/
+/app/.next/
+/app/out/
+/app/next-env.d.ts
+*.tsbuildinfo
+
+# Tauri
+/app/src-tauri/gen/
+/app/src-tauri/target/
+
+# Local state
+.env
+.env.local
+/data/
+*.log
+.DS_Store
+# Credentials of the test server (https://desk-test.example.com), kept on the workstation only.
+.env.test-server

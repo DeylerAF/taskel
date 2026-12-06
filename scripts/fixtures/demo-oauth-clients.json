@@ -1,0 +1,10 @@
+{
+  "https://clients.example.test/claude-code/client.json": {
+    "client_id": "https://clients.example.test/claude-code/client.json",
+    "client_name": "Claude Code",
+    "redirect_uris": ["http://localhost/callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }
+}

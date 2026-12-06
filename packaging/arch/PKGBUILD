@@ -1,0 +1,27 @@
+# Arch Linux package of the Taskel desktop app (Tauri v2), repackaged from the .deb that the desktop workflow builds.
+# Put the .deb of the release next to this file as taskel_<version>_amd64.deb, set pkgver and sha256sums, then
+# makepkg and pacman -U. The .deb is the artifact linux-amd64-deb of the desktop workflow (.github/workflows/desktop.yml).
+# The app asks for the server address at first start and keeps it in ~/.config/com.taskel/server.json.
+pkgname=taskel-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Taskel desktop app: tasks, time tracking, client tickets and Claude, against a Taskel server'
+arch=('x86_64')
+url='https://github.com/DeylerAF/taskel'
+license=('AGPL-3.0-only')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'glib2' 'dbus' 'gcc-libs' 'glibc')
+optdepends=('libappindicator: the tray icon with the timer')
+provides=('taskel')
+conflicts=('taskel')
+options=('!strip' '!debug')
+source=("taskel_${pkgver}_amd64.deb")
+# Set to the sha256 of the release's .deb (sha256sum taskel_<version>_amd64.deb); makepkg refuses this placeholder.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  bsdtar -xf "$srcdir/data.tar.gz" -C "$pkgdir"
+  chmod 755 "$pkgdir/usr/bin/taskel-desktop"
+  # The .deb names its desktop entry with a space and leaves Categories empty.
+  mv "$pkgdir/usr/share/applications/Taskel.desktop" "$pkgdir/usr/share/applications/taskel.desktop"
+  sed -i 's/^Categories=$/Categories=Office;ProjectManagement;/' "$pkgdir/usr/share/applications/taskel.desktop"
+}

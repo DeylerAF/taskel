@@ -1,0 +1,60 @@
+# Taskel as a Coolify service (docs/deploy.md, "Coolify behind a Cloudflare Tunnel"). This file is the service's raw compose:
+# apply it verbatim through Coolify's API (PATCH docker_compose_raw), so the repository stays the source of truth.
+#
+# Variables, set on the Coolify service and never in this file:
+#   IMAGE_TAG          a sha-<short commit> tag of ghcr.io/deyleraf/taskel whose ci run passed (docs/deploy.md, "The image on GitHub")
+#   TASKEL_PUBLIC_URL      the https origin the team opens, for example https://desk.example.com
+#   POSTGRES_PASSWORD  64 hexadecimal characters, from: openssl rand -hex 32 (it goes into DATABASE_URL as it is, so it must be hexadecimal)
+#   TASKEL_SECRET_KEY      the master key of the provider keys, 32 bytes in base64, from: openssl rand -base64 32. It lives here and not in
+#                      the data volume, so that the volume's backups never carry it next to the database's. Keep a copy of it apart.
+#
+# Nothing is published on the host: Coolify's Traefik reaches the app on the service's Docker network, and TLS ends in front of
+# Traefik, which is what TASKEL_TLS_PROXY confirms. The data volume holds the attachments only.
+services:
+  db:
+    image: postgres:18.7-trixie@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: qdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD on the service}
+      POSTGRES_DB: taskel
+    # The postgres image keeps its data below /var/lib/postgresql, as compose.yaml of the development database notes.
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qdesk -d taskel"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    mem_limit: 512m
+
+  app:
+    image: ghcr.io/deyleraf/taskel:${IMAGE_TAG:?set IMAGE_TAG on the service}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://qdesk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD on the service}@db:5432/taskel
+      TASKEL_PUBLIC_URL: ${TASKEL_PUBLIC_URL:?set TASKEL_PUBLIC_URL on the service}
+      # The server listens on every interface inside this container and speaks plain HTTP; TLS ends at the proxy in front of it.
+      TASKEL_TLS_PROXY: "1"
+      TASKEL_DATA_DIR: /var/lib/taskel/data
+      TASKEL_SECRET_KEY: ${TASKEL_SECRET_KEY:?set TASKEL_SECRET_KEY on the service}
+    volumes:
+      - app-data:/var/lib/taskel/data
+    # The server writes only to the data volume, so the rest of the file system is read-only. It needs no capability: it runs as
+    # user 10001 and listens on port 8787.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+
+volumes:
+  db-data:
+  app-data:

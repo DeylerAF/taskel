@@ -1,0 +1,16 @@
+{
+  "name": "taskel",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@12.20.0",
+  "scripts": {
+    "db:up": "docker compose up -d --wait db",
+    "db:down": "docker compose down",
+    "dev:server": "cargo run -p taskel-server",
+    "dev:app": "pnpm -C app dev",
+    "build:app": "pnpm -C app build",
+    "try": "scripts/try-local.sh",
+    "gate": "scripts/gate.sh",
+    "gen:types": "scripts/gen-types.sh"
+  }
+}
