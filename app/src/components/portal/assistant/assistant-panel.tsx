@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { ASSISTANT_STATUS_KEY } from '@/hooks/use-assistant';
+import { PROVIDER_COMPANY_KEYS } from '@/lib/ai-models';
 import type { AssistantChat, ChatMessage, ChatState } from '@/lib/assistant/chat';
 import {
   FORM_FIELD_LABEL_KEYS,
@@ -55,10 +56,7 @@ export function AssistantPanel({
 }: AssistantPanelProps) {
   const { t, locale } = useI18n();
   const queryClient = useQueryClient();
-  const company =
-    provider === null
-      ? ''
-      : t(provider === 'anthropic' ? 'assistant.company.anthropic' : 'assistant.company.meta');
+  const company = provider === null ? '' : t(PROVIDER_COMPANY_KEYS[provider]);
   const locked =
     state.sending || !state.ready || state.unavailable || state.shareSpent || state.turnsLeft === 0;
   const changed = state.changed.filter(isFormField);

@@ -564,3 +564,50 @@ test('a spent daily share is said in the chat, in both languages, and the box op
     await apiAssistantOff(request, admin);
   }
 });
+
+test('a conversation on Gemini fills the form, names Google and says that it may train its models', async ({
+  page,
+  request,
+}) => {
+  const suffix = uniqueSuffix();
+  const admin = await apiSignIn(request, SEED.admin.email, seedPassword());
+  const gemini = await apiStandInConnection(
+    request,
+    admin,
+    'gemini',
+    `Gemini asistente ${suffix}`,
+    `stand-in-key-gemini-${suffix}`,
+  );
+  // Every Gemini model trains on the content (its free tier), so the switch is on.
+  await apiSaveAssistant(request, admin, {
+    connection_id: gemini.id,
+    model: 'gemini-3.8-flash',
+    effort: 'high',
+    allow_training: true,
+  });
+  try {
+    await signIn(page, SEED.acmeUser.email, seedPassword());
+    await openNewTicket(page);
+    const chat = page.locator(CHAT);
+    await expect(chat).toContainText('Este asistente es una IA de Google.');
+    await expect(chat).toContainText(
+      'Con este modelo, lo que escribas puede usarse para entrenar a los modelos de Google.',
+    );
+
+    // The first message goes over Chat Completions: the tool call fills the form, and the question after it streams in.
+    const asked = (await standInRequestedModels()).length;
+    const first = 'The invoice PDF is blank when I download it.';
+    await sendMessage(page, first);
+    await expect(page.getByLabel('Título', { exact: true })).toHaveValue(first);
+    await expect(page.getByLabel('Descripción', { exact: true })).toHaveValue(first);
+    await expect(chat).toContainText('El asistente ha escrito: Título, Descripción.');
+    await expect(chat).toContainText('Which steps reproduce the problem?');
+    expect(await askedModelsSince(asked)).toEqual(['gemini-3.8-flash']);
+
+    // The next message carries the stored call back to the model, and its answer arrives as well.
+    await sendMessage(page, 'It happens in Chrome 150 on Windows 11.');
+    await expect(chat).toContainText('Thank you, I have noted it.');
+  } finally {
+    await apiAssistantOff(request, admin);
+  }
+});

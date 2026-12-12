@@ -207,6 +207,65 @@ async fn a_training_model_needs_the_switch_and_the_effort_must_fit_the_provider(
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_gemini_model_needs_the_switch_and_takes_low_medium_or_high(pool: PgPool) {
+    let token = admin_token(&pool).await;
+    let app = app(pool.clone());
+    let created = send(
+        app.clone(),
+        common::json(
+            "POST",
+            "/api/v1/admin/model-connections",
+            Some(token.as_str()),
+            &json!({ "label": "Gemini free tier", "provider": "gemini", "api_key": KEY }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
+    assert_eq!(created.json()["provider"], "gemini");
+    let id = created.json()["id"].as_str().expect("the id").to_owned();
+
+    // On the free tier Google uses what it receives to improve its products: every Gemini model needs the switch.
+    let refused = save(
+        &app,
+        &token,
+        json!({ "connection_id": id, "model": "gemini-3.8-flash", "effort": "low", "allow_training": false }),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused.json()["error"]["fields"]["allow_training"].is_string());
+
+    for effort in ["xhigh", "max"] {
+        let too_high = save(
+            &app,
+            &token,
+            json!({ "connection_id": id, "model": "gemini-3.8-flash", "effort": effort, "allow_training": true }),
+        )
+        .await;
+        assert_eq!(
+            too_high.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{effort}"
+        );
+        assert_eq!(
+            too_high.json()["error"]["fields"]["effort"],
+            "This provider does not accept that effort. Choose low, medium or high.",
+            "{effort}"
+        );
+    }
+
+    let allowed = save(
+        &app,
+        &token,
+        json!({ "connection_id": id, "model": "gemini-3.8-flash", "effort": "high", "allow_training": true }),
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text());
+    assert_eq!(allowed.json()["provider"], "gemini");
+    assert_eq!(allowed.json()["trains_on_content"], true);
+    assert_eq!(allowed.json()["available"], true);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_stored_address_the_operator_no_longer_lists_turns_the_assistant_off(pool: PgPool) {
     let token = admin_token(&pool).await;
     // While the operator lists the origin, the connection carries it and the assistant uses it.

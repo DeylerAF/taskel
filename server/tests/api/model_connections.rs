@@ -736,6 +736,84 @@ async fn the_test_call_answers_each_result_of_the_stand_in(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn the_test_call_of_a_gemini_connection_reads_its_openai_list_and_marks_every_model(
+    pool: PgPool,
+) {
+    let standin = StandIn::start(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("the stand-in starts");
+    let base = standin.base_url();
+    let (_, token) = admin(&pool).await;
+    let app = app_with(
+        pool.clone(),
+        &[("TASKEL_ASSISTANT_CUSTOM_ORIGINS", base.as_str())],
+    );
+
+    let gemini = create(&app, &token, "Gemini", "gemini", KEY, Some(base.as_str())).await;
+    assert_eq!(gemini["provider"], "gemini");
+    let reply = test_connection(&app, &token, gemini["id"].as_str().expect("the id")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["result"], "ok");
+    let body = reply.json();
+    let models = body["models"].as_array().expect("models");
+    let ids: Vec<&str> = models
+        .iter()
+        .filter_map(|model| model["id"].as_str())
+        .collect();
+    assert_eq!(ids, taskel_standin::GEMINI_MODELS);
+    assert!(
+        models
+            .iter()
+            .all(|model| model["trains_on_content"] == true),
+        "the free tier trains on the content, and the server cannot see the tier: every Gemini model is marked"
+    );
+
+    // Google refuses a key with 400 and the reason API_KEY_INVALID: the test reads that as a refused key.
+    for (label, key, expected) in [
+        (
+            "Gemini refused",
+            "sk-invalid-stand-in-key-1234",
+            "invalid_key",
+        ),
+        (
+            "Gemini limited",
+            "sk-limited-stand-in-key-1234",
+            "rate_limited",
+        ),
+        ("Gemini broken", "sk-broken-stand-in-key-1234", "error"),
+    ] {
+        let connection = create(&app, &token, label, "gemini", key, Some(base.as_str())).await;
+        let reply = test_connection(&app, &token, connection["id"].as_str().expect("the id")).await;
+        assert_eq!(reply.json()["result"], expected, "{label}");
+    }
+
+    let requests = standin.requests();
+    let listed = requests
+        .iter()
+        .find(|request| request.profile == Profile::Gemini)
+        .expect("a Gemini request");
+    assert_eq!(listed.method, "GET");
+    assert_eq!(listed.path, "/v1beta/openai/models");
+    assert_eq!(
+        listed.query, None,
+        "Gemini's documentation lists no query for its model list"
+    );
+    assert!(
+        listed
+            .headers
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == &format!("Bearer {KEY}"))
+    );
+    assert!(
+        !listed
+            .headers
+            .iter()
+            .any(|(name, _)| name == "x-api-key" || name == "anthropic-version"),
+        "the Gemini profile sends the bearer only"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn the_test_call_is_limited_to_ten_per_administrator_per_minute(pool: PgPool) {
     let (_, token) = admin(&pool).await;
     let closed = closed_port_address();

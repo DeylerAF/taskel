@@ -359,13 +359,11 @@ pub async fn begin(
         .begin_attempt(&user_key, now)
         .map_err(|retry_after_secs| AppError::RateLimited { retry_after_secs })?;
 
-    // The effort of the settings now; a session whose provider does not take it (Meta and `max`) gets `xhigh`.
-    let effort = settings::current_effort(&mut conn).await?;
-    let effort = if effort.accepted_by(session.provider) {
-        effort
-    } else {
-        Effort::Xhigh
-    };
+    // The effort of the settings now; a session whose provider does not take it gets the highest it takes (`xhigh` for Meta and
+    // `max`, `high` for Gemini and `xhigh` or `max`).
+    let effort = settings::current_effort(&mut conn)
+        .await?
+        .for_provider(session.provider);
 
     let first = session.user_messages == 0;
     let mut user_content = Vec::with_capacity(2);

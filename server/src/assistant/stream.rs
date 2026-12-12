@@ -432,8 +432,9 @@ fn text_field(delta: &Map<String, Value>, name: &str) -> Result<String, Provider
 
 /// The input of a tool call. Without any streamed piece it is the block's own input (an empty object in practice). With pieces
 /// it is the strict parse of their text: text that does not parse, or parses to something other than an object, is an error that
-/// keeps the text. The tolerant parsers of the SDKs would return a truncated object here, which is why this one does not.
-fn tool_input(
+/// keeps the text. The tolerant parsers of the SDKs would return a truncated object here, which is why this one does not. The Chat
+/// Completions profile (`assistant::chat`) parses its tool calls with it too.
+pub(crate) fn tool_input(
     partial: &str,
     streamed: bool,
     start: Option<&Value>,
@@ -452,7 +453,7 @@ fn tool_input(
     }
 }
 
-fn empty_object() -> Value {
+pub(crate) fn empty_object() -> Value {
     Value::Object(Map::new())
 }
 

@@ -12,17 +12,25 @@ export type TestedModels = Readonly<Record<string, readonly ModelOption[]>>;
 // the answers mean. Nothing here reaches the server except the values the forms send.
 
 /** The providers, in the order the forms offer them. */
-export const MODEL_PROVIDERS = ['meta', 'anthropic'] as const;
+export const MODEL_PROVIDERS = ['meta', 'anthropic', 'gemini'] as const;
 
 export const PROVIDER_LABEL_KEYS: Record<ModelProvider, MessageKey> = {
   meta: 'aiModels.provider.meta',
   anthropic: 'aiModels.provider.anthropic',
+  gemini: 'aiModels.provider.gemini',
+};
+
+/** The company that runs each provider's models, as the chat's notice names it. */
+export const PROVIDER_COMPANY_KEYS: Record<ModelProvider, MessageKey> = {
+  meta: 'assistant.company.meta',
+  anthropic: 'assistant.company.anthropic',
+  gemini: 'assistant.company.gemini',
 };
 
 /** The value of the assistant's connection choice that means "no connection": the assistant is off. */
 export const NO_CONNECTION = 'none';
 
-/** The efforts, from the lowest. Meta takes the first four; the Anthropic profile takes all five. */
+/** The efforts, from the lowest. Meta takes the first four, Gemini the first three; the Anthropic profile takes all five. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export const EFFORT_LABEL_KEYS: Record<Effort, MessageKey> = {
@@ -34,28 +42,55 @@ export const EFFORT_LABEL_KEYS: Record<Effort, MessageKey> = {
 };
 
 /**
- * The efforts the form offers for a provider. Without a connection every effort is offered, because the server checks the
- * effort only against a chosen provider.
+ * The efforts the form offers for a provider (`Effort::accepted_by`). Without a connection every effort is offered, because the
+ * server checks the effort only against a chosen provider.
  */
 export function effortsFor(provider: ModelProvider | null): readonly Effort[] {
-  return provider === 'meta' ? EFFORTS.filter((effort) => effort !== 'max') : EFFORTS;
+  switch (provider) {
+    case 'meta':
+      return EFFORTS.filter((effort) => effort !== 'max');
+    case 'gemini':
+      return EFFORTS.filter((effort) => effort !== 'xhigh' && effort !== 'max');
+    default:
+      return EFFORTS;
+  }
+}
+
+/**
+ * The effort a form keeps when its provider changes: the same one when the provider takes it, otherwise the highest it takes
+ * (`Effort::for_provider`).
+ */
+export function effortFor(provider: ModelProvider | null, effort: Effort): Effort {
+  const accepted = effortsFor(provider);
+  return accepted.includes(effort) ? effort : (accepted.at(-1) ?? effort);
 }
 
 /**
  * True for a model that trains on the content it receives, by the server's rule (`ModelProvider::trains_on_content`): a Meta
- * model whose ID ends in `-contributor`. Without a connection the server reads the model as a Meta model, so this does too.
+ * model whose ID ends in `-contributor`, and every Gemini model (on Gemini's free tier Google uses what it receives to improve its
+ * products, and the server cannot tell a free key from a paid one). Without a connection the server reads the model as a Meta
+ * model, so this does too.
  */
 export function trainsOnContent(provider: ModelProvider | null, model: string): boolean {
-  return (provider ?? 'meta') === 'meta' && model.endsWith('-contributor');
+  switch (provider ?? 'meta') {
+    case 'meta':
+      return model.endsWith('-contributor');
+    case 'gemini':
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**
- * The models the milestone suggests for each provider (M6-assistant.md, "Providers"). The connection test will read the
- * provider's own list; until then these are the suggestions. The first Meta model is the one for tests with invented data.
+ * The models the milestone suggests for each provider (M6-assistant.md, "Providers" and "Gemini"). The connection test will read
+ * the provider's own list; until then these are the suggestions. The first Meta model and the first Gemini model are the ones for
+ * tests with invented data.
  */
 export const SUGGESTED_MODELS: Record<ModelProvider, readonly string[]> = {
   meta: ['muse-spark-1.3-contributor', 'muse-ember-1.0', 'muse-spark-1.3'],
   anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+  gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
 };
 
 /** The model IDs the server accepts (`validation::model_id`): an ASCII letter or digit first, 120 characters at most. */

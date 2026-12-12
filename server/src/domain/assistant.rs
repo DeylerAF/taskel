@@ -28,8 +28,8 @@ use crate::{
     secrets::ApiKey,
 };
 
-/// The effort the model spends (`output_config.effort`). The Meta profile takes the first four levels, the Anthropic profile all
-/// five (milestone M6, Providers).
+/// The effort the model spends (`output_config.effort`, or `reasoning_effort` for Gemini). The Meta profile takes the first four
+/// levels, the Anthropic profile all five, the Gemini profile the first three (milestone M6, Providers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
@@ -43,9 +43,44 @@ pub enum Effort {
 }
 
 impl Effort {
-    /// True when `provider` accepts this effort. Meta's documentation lists `low`, `medium`, `high` and `xhigh`.
+    /// True when `provider` accepts this effort. Meta's documentation lists `low`, `medium`, `high` and `xhigh`; Gemini's
+    /// `reasoning_effort` takes `low`, `medium` and `high`.
     pub fn accepted_by(self, provider: ModelProvider) -> bool {
-        !(self == Self::Max && provider == ModelProvider::Meta)
+        match provider {
+            ModelProvider::Anthropic => true,
+            ModelProvider::Meta => self != Self::Max,
+            ModelProvider::Gemini => matches!(self, Self::Low | Self::Medium | Self::High),
+        }
+    }
+
+    /// The highest effort `provider` accepts: what an exchange uses when the settings name one above it.
+    pub const fn highest_for(provider: ModelProvider) -> Self {
+        match provider {
+            ModelProvider::Anthropic => Self::Max,
+            ModelProvider::Meta => Self::Xhigh,
+            ModelProvider::Gemini => Self::High,
+        }
+    }
+
+    /// This effort when `provider` accepts it, and otherwise the highest it accepts.
+    pub fn for_provider(self, provider: ModelProvider) -> Self {
+        if self.accepted_by(provider) {
+            self
+        } else {
+            Self::highest_for(provider)
+        }
+    }
+
+    /// The sentence of a refused effort: the efforts `provider` accepts.
+    fn refusal(provider: ModelProvider) -> &'static str {
+        match provider {
+            ModelProvider::Gemini => {
+                "This provider does not accept that effort. Choose low, medium or high."
+            }
+            ModelProvider::Meta | ModelProvider::Anthropic => {
+                "This provider does not accept the effort max. Choose low, medium, high or xhigh."
+            }
+        }
     }
 }
 
@@ -130,7 +165,7 @@ pub struct AssistantSettingsDto {
     pub model: String,
     pub effort: Effort,
     pub allow_training: bool,
-    /// True when the chosen model trains on the content it receives (a Meta `-contributor` model).
+    /// True when the chosen model trains on the content it receives (a Meta `-contributor` model, or any Gemini model).
     pub trains_on_content: bool,
     pub available: bool,
     pub reason: Option<OffReason>,
@@ -374,11 +409,10 @@ pub async fn replace(
         ),
         None => None,
     };
-    if provider.is_some_and(|provider| !input.effort.accepted_by(provider)) {
-        return Err(AppError::field(
-            "effort",
-            "This provider does not accept the effort max. Choose low, medium, high or xhigh.",
-        ));
+    if let Some(provider) = provider
+        && !input.effort.accepted_by(provider)
+    {
+        return Err(AppError::field("effort", Effort::refusal(provider)));
     }
     let trains = provider
         .unwrap_or(ModelProvider::Meta)
@@ -754,6 +788,28 @@ mod tests {
         assert!(Effort::Max.accepted_by(ModelProvider::Anthropic));
         assert!(!Effort::Max.accepted_by(ModelProvider::Meta));
         assert!(Effort::Xhigh.accepted_by(ModelProvider::Meta));
+        assert!(!Effort::Max.accepted_by(ModelProvider::Gemini));
+    }
+
+    #[test]
+    fn gemini_takes_low_medium_and_high_and_a_higher_effort_becomes_high() {
+        for effort in [Effort::Low, Effort::Medium, Effort::High] {
+            assert!(effort.accepted_by(ModelProvider::Gemini), "{effort:?}");
+            assert_eq!(effort.for_provider(ModelProvider::Gemini), effort);
+        }
+        for effort in [Effort::Xhigh, Effort::Max] {
+            assert!(!effort.accepted_by(ModelProvider::Gemini), "{effort:?}");
+            assert_eq!(effort.for_provider(ModelProvider::Gemini), Effort::High);
+        }
+        assert_eq!(
+            Effort::Max.for_provider(ModelProvider::Meta),
+            Effort::Xhigh,
+            "Meta keeps its rule"
+        );
+        assert_eq!(
+            Effort::Max.for_provider(ModelProvider::Anthropic),
+            Effort::Max
+        );
     }
 
     #[test]
@@ -780,6 +836,10 @@ mod tests {
         assert!(!trains_on_content(
             Some(ModelProvider::Anthropic),
             "claude-haiku-5-5"
+        ));
+        assert!(trains_on_content(
+            Some(ModelProvider::Gemini),
+            "gemini-3.8-flash"
         ));
         assert!(
             !trains_on_content(None, "muse-spark-1.3-contributor"),

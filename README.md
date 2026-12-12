@@ -51,8 +51,9 @@ folder must be inside `data/`: `--reset` drops and deletes them, so the script r
 `pnpm try --freeze` kept in `target/try-build`, without building anything.
 
 To try the ticket assistant: sign in as `admin@taskel.test`, open Settings, Administration, AI models, add a connection with a
-provider key and choose a model; then sign in as `user@acme.test` and open "New ticket". A model whose ID ends in `-contributor` lets
-its provider train on what is written: use it with invented text only.
+provider key (Meta, Anthropic or Google Gemini) and choose a model; then sign in as `user@acme.test` and open "New ticket". A Meta
+model whose ID ends in `-contributor`, and every Gemini model (Gemini's free tier), lets its provider train on or improve its products
+with what is written: use it with invented text only.
 
 ## Connect Claude
 

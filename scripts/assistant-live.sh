@@ -313,6 +313,9 @@ def main():
         cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
         print(f"assistant-live: estimated cost USD {cost:.6f} at the prices of docs/research/meta-model-api.md "
               "(every input token at the input price: the counters do not separate the cache)")
+    elif PROVIDER == "gemini":
+        print(f"assistant-live: no price for {MODEL}: on Gemini's free tier the call costs nothing, and Google may use what "
+              "it receives to improve its products (docs/research/gemini-openai-api.md); the tokens above are the figure")
     else:
         print(f"assistant-live: no price for {MODEL} in docs/research/ (the Claude prices are not in the notes); "
               "the tokens above are the figure")

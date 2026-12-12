@@ -33,6 +33,7 @@ import {
   PROVIDER_LABEL_KEYS,
   SUGGESTED_MODELS,
   type TestedModels,
+  effortFor,
   effortsFor,
   trainsOnContent,
 } from '@/lib/ai-models';
@@ -183,7 +184,7 @@ function AssistantForm({ settings, connections, tested }: AssistantFormProps) {
       form.setError('model', { message: t('aiModels.validation.modelRequired') });
       valid = false;
     }
-    if (chosenProvider === 'meta' && values.effort === 'max') {
+    if (chosenProvider !== null && !effortsFor(chosenProvider).includes(values.effort)) {
       form.setError('effort', { message: t('aiModels.validation.effort') });
       valid = false;
     }
@@ -231,9 +232,12 @@ function AssistantForm({ settings, connections, tested }: AssistantFormProps) {
                 value={field.value}
                 onValueChange={(next) => {
                   field.onChange(next);
-                  // Meta takes no effort `max`: a choice of Meta moves a `max` to the highest effort it takes.
-                  if (providerOf(next) === 'meta' && form.getValues('effort') === 'max') {
-                    form.setValue('effort', 'xhigh');
+                  // Meta takes no effort `max`, and Gemini neither `xhigh` nor `max`: a choice of such a provider moves an effort
+                  // it does not take to the highest effort it takes.
+                  const current = form.getValues('effort');
+                  const kept = effortFor(providerOf(next), current);
+                  if (kept !== current) {
+                    form.setValue('effort', kept);
                   }
                 }}
               >

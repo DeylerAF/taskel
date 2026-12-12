@@ -133,6 +133,11 @@ may be used to train the provider's models. Real client data goes to a model tha
 If one real call shows that the Contributor IDs are not served on Meta's Messages endpoint, the Meta profile
 moves to the format that serves them, behind the same exchange rules, and the decision is recorded here.
 
+**A third provider, `gemini` (2026-12-12).** Google Gemini through its OpenAI-compatible Chat Completions API, translated to and from
+the Messages format behind the same exchange rules: address `https://generativelanguage.googleapis.com/v1beta/openai/`, key as
+`Authorization: Bearer`, suggested models `gemini-3.8-flash` (tests with invented data) and `gemini-3.5-flash-lite`, `reasoning_effort`
+`low`, `medium` or `high`, every model marked as training (its free tier). See "Gemini, a third provider" under Decisions.
+
 ## The system prompt
 
 Written in English, short, and it tells the model to answer in the language the user writes. It must say:
@@ -1023,3 +1028,81 @@ Open issues:
 1. **Not checked live.** The fix was checked with the stand-in only; this change sent nothing to Meta or to any other provider. The owner should repeat the low-effort conversation against Meta and check its first tool call.
 2. **A project whose key is `NULL`** is a valid key (four capital letters) and cannot be chosen through the assistant, because its text reads as `null`. The form can choose it. Rename such a project, or choose it in the form.
 3. **The system prompt's sentence "Leave a field empty when the user has not said it"** can be read as an empty text, and an empty text clears a text field, while the tool says that JSON `null` leaves it. The prompt was not reworded, since the owner asked for one sentence more. Watch it in the next live run.
+
+### Gemini, a third provider (2026-12-12)
+
+Why. Meta retires `muse-spark-1.3-contributor` and `muse-spark-1.2-contributor` on 2026-12-16, and with them the cheap tier the owner
+tests the assistant with. The owner asked to test with Google Gemini's free tier instead. Gemini has no Messages endpoint, only
+its native API and an OpenAI-compatible one (`docs/research/gemini-openai-api.md`), so the third provider is the first of a second
+wire format.
+
+What was built.
+
+- **Provider `gemini`.** `ModelProvider::Gemini`, fixed address `https://generativelanguage.googleapis.com`, model list
+  `GET /v1beta/openai/models` (no query: its documentation lists none) and turns at `POST /v1beta/openai/chat/completions`, both with
+  `Authorization: Bearer`. Migration `0015_gemini_provider.sql` replaces the provider checks of `model_connections` and
+  `assistant_sessions` with checks that add `gemini`; no existing migration was changed. `generativelanguage.googleapis.com` joins the
+  fixed hosts that the public-name filter resolves as they are.
+- **One adapter, the same interface** (`server/src/assistant/chat.rs`). The exchange still builds a Messages `Request` and reads the
+  `Event`s of `assistant::stream`; `messages::body` hands a Gemini request to `chat::body`, and `MessageStream` reads a Gemini stream with
+  `ChatAccumulator` instead of the Messages accumulator. The history is stored as Messages blocks for every provider. The retries, the
+  timeouts, the budget reservation (computed on the Chat Completions body), the tool loop and every rule of the exchange are unchanged.
+  Meta and Anthropic send exactly what they sent before.
+- **The request.** `model`; `messages`: the system prompt as the first `system` message, a user message's text blocks as its text parts
+  (so the context, the draft and the user's own text stay apart), an assistant message's text blocks joined by a blank line and its
+  `tool_use` blocks as `tool_calls` (arguments as the JSON text of the stored input), each `tool_result` as a `tool` message that
+  follows the call (prefixed `Error: ` when it is an error, since Chat Completions has no error mark); thinking blocks are left out;
+  `stream: true` with `stream_options.include_usage: true` (shown in Google's page; the budget needs the counts); `max_tokens`;
+  `reasoning_effort`; the tool as a function whose `parameters` is the same strict schema, with `tool_choice: "auto"`.
+- **The stream.** `choices[0].delta.content` pieces make a text block; `choices[0].delta.tool_calls` pieces make a `tool_use` block per
+  call, in the order of the answer. A piece that names a new `index` (or, without an index, carries an id or a name) starts a call; a
+  later piece adds arguments; a piece of a call that is no longer the open one is a `protocol` error. A call without an id is named
+  `call_<n>`, unique in its answer. The arguments are parsed strictly when the call ends, as on the Messages profiles. `finish_reason`
+  `stop` (or `tool_use` when the turn made calls), `tool_calls`, `length` and `content_filter` map to `end_turn`, `tool_use`,
+  `max_tokens` and `refusal`; any other is `Other` (`unexpected_stop`). `usage.prompt_tokens` is the input; the output is the larger of
+  `completion_tokens` and `total_tokens − prompt_tokens`, so thinking tokens are counted either way. An answer is complete at `[DONE]`,
+  or when the connection closes after its finish reason and its usage; one without usage is a `protocol` error. An error chunk
+  (`{"error":…}` or a list of them) is a stream error, retryable for 429, 500, 502, 503, 504, `RESOURCE_EXHAUSTED`, `UNAVAILABLE`,
+  `INTERNAL` and `DEADLINE_EXCEEDED`.
+- **Thought signatures.** Google's page says Gemini 3 supports thought signatures in Chat Completions. A tool call's `extra_content`
+  (where they travel) is kept on the stored `tool_use` block and sent back on the same call in every later request.
+- **Effort.** Gemini's `reasoning_effort` takes `low`, `medium` and `high` (thinking cannot be switched off on Gemini 3). The settings
+  refuse `xhigh` and `max` for a Gemini connection (`validation` on `effort`: "Choose low, medium or high."); an exchange whose session
+  is on Gemini and whose saved effort is higher uses `high` (`Effort::for_provider`, which also keeps Meta's `max` → `xhigh`).
+- **Training.** On the free tier Google uses what it receives to improve its products, like Meta's Contributor tier. The tier belongs to
+  the key's Google project, not to the model ID, so the server cannot tell a free key from a paid one: every Gemini model is marked
+  `trains_on_content`. Saving one needs the training switch, `serve` warns while one is active, the panel marks every Gemini suggestion
+  and test result, and the chat's notice says that what the client writes may train Google's models. Only invented or public data goes
+  to it. On a paid key the mark is over-cautious, which is the safe side.
+- **Errors.** Google's API refuses a key with `400` and the reason `API_KEY_INVALID` (not `401`): for Gemini that answer is a refused
+  key, both in the connection test (`invalid_key`) and in an exchange (`not_available`, not retried). Any other `400` is a refused
+  request. A `models/` prefix on a listed ID is dropped, so the ID is one the server's model rule accepts.
+- **The app.** Provider select and labels (`Google Gemini API`, company `Google`), the efforts offered for Gemini (low, medium, high; a
+  change to a Gemini connection lowers `xhigh` or `max` to `high`), the suggestions `gemini-3.8-flash` (first, for tests with invented
+  data) and `gemini-3.5-flash-lite`, all marked as training, and the training hint that names Gemini's free tier, in both languages.
+- **The stand-in.** A third profile under `/v1beta/openai/`: the four free-tier models in the OpenAI list shape, the same scripted
+  replies as Chat Completions chunks (text pieces, tool-call pieces with an `extra_content` thought signature, the finish reason, a
+  usage chunk and `[DONE]`), Google's `400` `API_KEY_INVALID` for a key with `invalid`, and its error bodies. An unscripted reply is
+  decided on the Messages view of the request, so the e2e flows behave as on the other profiles.
+
+Tests. Unit: `assistant::chat` (the body's fields, the efforts, the history translation, a text answer, text then a streamed call with its
+`extra_content`, whole calls without index or id, a bad input, the stop reasons, a missing usage or finish, an end without `[DONE]`,
+error chunks, format errors, nothing after the end), `assistant::messages` (the Gemini body, headers and address), `assistant::providers`
+(paths, the list URL without query, the bearer, the `models/` prefix, the key error), `domain::assistant` (the efforts of Gemini and
+`for_provider`), `domain::model_connections` (every Gemini model trains, the fixed address), the stand-in (the Messages view, the chunks,
+the list). Integration: `assistant_messages.rs` (the request, an effort above high sends nothing, text and a call as Messages blocks, the
+call and its `extra_content` sent back, a 503 retried, a refused key not retried, another 400 refused, a cut stream),
+`model_connections.rs` (the test of a Gemini connection: the list, the marks, the refused, limited and broken keys, the request's path,
+query and headers), `assistant_settings.rs` (the switch and the efforts), `assistant_chat.rs` (a whole conversation over the stand-in: the
+draft, the stream, the stored turns, the tokens, the calls sent back). App: `ai-models.test.ts`. E2E: `ai-models.stand-in.spec.ts` (a
+Gemini connection tested, its marks and efforts, the switch) and `ticket-assistant.spec.ts` (a conversation on Gemini).
+
+Open issues.
+
+1. **Not checked live.** Nothing was sent to Google. Before real use the owner runs `scripts/assistant-live.sh` with a Gemini connection
+   and invented data, and checks: the model list's ID form; that `max_tokens` is honoured (Google's page does not list it; the page says
+   that parameters it does not list are ignored); that the last chunk carries `usage`; that a tool call's `extra_content` comes back as
+   expected; and that the strict tool schema (`"type": ["string", "null"]`, `additionalProperties: false`) is accepted as `parameters`.
+2. **Google labels its OpenAI compatibility beta.** A change on Google's side is one edit in `assistant::chat` or `assistant::providers`.
+3. **A paid Gemini key is marked as training too**, because the tier is not visible to the server. A per-connection mark of the tier would
+   lift it; it was not built.

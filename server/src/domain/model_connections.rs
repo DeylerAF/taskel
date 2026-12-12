@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     actor::Actor,
-    assistant::providers::{ANTHROPIC_BASE, META_BASE, ModelList, ProviderClient},
+    assistant::providers::{ANTHROPIC_BASE, GEMINI_BASE, META_BASE, ModelList, ProviderClient},
     auth::limiter::LoginLimiter,
     config::{AssistantLimits, allowed_origin},
     domain::{
@@ -48,7 +48,8 @@ pub struct Context<'a> {
     pub limits: &'a AssistantLimits,
 }
 
-/// A model provider. It fixes the connection's address, its headers and its request shapes (`assistant::providers`).
+/// A model provider. It fixes the connection's address, its headers and its request shapes (`assistant::providers`). Gemini is
+/// Google's, through its OpenAI-compatible Chat Completions API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +57,7 @@ pub struct Context<'a> {
 pub enum ModelProvider {
     Meta,
     Anthropic,
+    Gemini,
 }
 
 impl ModelProvider {
@@ -64,13 +66,20 @@ impl ModelProvider {
         match self {
             Self::Meta => META_BASE,
             Self::Anthropic => ANTHROPIC_BASE,
+            Self::Gemini => GEMINI_BASE,
         }
     }
 
     /// True for a model whose prompts and answers the provider may use to train its models. Meta marks them with the
-    /// `-contributor` suffix of the ID; Claude models do not train on API content (milestone M6, Training tiers).
+    /// `-contributor` suffix of the ID; Claude models do not train on API content (milestone M6, Training tiers). On Gemini's free
+    /// tier Google uses what it receives to improve its products, and the tier belongs to the key's project, not to the model ID, so
+    /// the server cannot tell a free key from a paid one: every Gemini model is marked (milestone M6, "Gemini").
     pub fn trains_on_content(self, model: &str) -> bool {
-        matches!(self, Self::Meta) && model.ends_with("-contributor")
+        match self {
+            Self::Meta => model.ends_with("-contributor"),
+            Self::Anthropic => false,
+            Self::Gemini => true,
+        }
     }
 }
 
@@ -726,10 +735,29 @@ mod tests {
     }
 
     #[test]
-    fn only_the_contributor_ids_of_meta_train_on_the_content() {
+    fn the_contributor_ids_of_meta_and_every_gemini_model_train_on_the_content() {
         assert!(ModelProvider::Meta.trains_on_content("muse-spark-1.3-contributor"));
         assert!(!ModelProvider::Meta.trains_on_content("muse-ember-1.0"));
         assert!(!ModelProvider::Anthropic.trains_on_content("claude-opus-5-5"));
+        for model in [
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+        ] {
+            assert!(
+                ModelProvider::Gemini.trains_on_content(model),
+                "the free tier trains on the content, and the server cannot see the tier: {model}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gemini_connection_without_an_address_uses_googles_fixed_one() {
+        assert_eq!(
+            effective_base(&AssistantLimits::default(), ModelProvider::Gemini, None).as_deref(),
+            Some("https://generativelanguage.googleapis.com")
+        );
     }
 
     #[test]

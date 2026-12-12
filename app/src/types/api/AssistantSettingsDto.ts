@@ -13,6 +13,6 @@ export type AssistantSettingsDto = { connection_id: string | null, connection_la
  */
 model: string, effort: Effort, allow_training: boolean, 
 /**
- * True when the chosen model trains on the content it receives (a Meta `-contributor` model).
+ * True when the chosen model trains on the content it receives (a Meta `-contributor` model, or any Gemini model).
  */
 trains_on_content: boolean, available: boolean, reason: OffReason | null, input_tokens_today: number, output_tokens_today: number, limits: AssistantLimitsDto, updated_at: string, };

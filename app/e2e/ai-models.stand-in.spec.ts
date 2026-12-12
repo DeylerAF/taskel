@@ -138,3 +138,72 @@ test('a key the provider refuses is reported by the test, and the connection sta
     await apiRemoveConnection(request, admin, connection.id);
   }
 });
+
+test('a Gemini connection lists its free-tier models, every one marked as training, and takes low, medium or high', async ({
+  page,
+  request,
+}) => {
+  const suffix = uniqueSuffix();
+  const label = `Gemini de pruebas ${suffix}`;
+  const admin = await apiSignIn(request, SEED.admin.email, seedPassword());
+  const connection = await apiStandInConnection(
+    request,
+    admin,
+    'gemini',
+    label,
+    `clave-gemini-${suffix}-GEMI`,
+  );
+  try {
+    await signIn(page, SEED.admin.email, seedPassword());
+    await openAiModels(page);
+    const row = page.getByRole('row').filter({ hasText: label });
+    await expect(row).toContainText('Google Gemini API');
+    await expect(row).toContainText('••••••••GEMI');
+
+    // The test reads the model list of Google's OpenAI-compatible API (the stand-in answers the four free-tier models).
+    await row.getByRole('button', { name: 'Probar', exact: true }).click();
+    await expect(
+      page.getByText('Clave aceptada: 4 modelos disponibles.', { exact: true }),
+    ).toBeVisible();
+
+    await page.getByRole('combobox', { name: 'Conexión', exact: true }).click();
+    await page.getByRole('option', { name: `${label} · Google Gemini API` }).click();
+    const suggestions = page.getByRole('group', { name: 'Sugerencias de modelo' });
+    const flash = suggestions.getByRole('button', { name: /^gemini-3\.8-flash/ });
+    await expect(flash).toContainText('Entrena con el contenido');
+    await expect(
+      suggestions.getByRole('button', { name: /^gemini-3\.1-flash-lite/ }),
+    ).toContainText('Entrena con el contenido');
+
+    // Gemini's reasoning_effort takes low, medium and high only.
+    await page.getByRole('combobox', { name: 'Esfuerzo', exact: true }).click();
+    await expect(page.getByRole('option', { name: 'Alto', exact: true })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Muy alto', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('option', { name: 'Máximo', exact: true })).toHaveCount(0);
+    await page.getByRole('option', { name: 'Alto', exact: true }).click();
+
+    // The free tier trains on the content: without the switch nothing is saved.
+    await flash.click();
+    await expect(page.getByLabel('Modelo', { exact: true })).toHaveValue('gemini-3.8-flash');
+    await page.getByRole('button', { name: 'Guardar asistente', exact: true }).click();
+    await expect(
+      page.getByText(
+        'Este modelo entrena con el contenido. Activa su interruptor o elige otro modelo.',
+        { exact: true },
+      ),
+    ).toBeVisible();
+
+    await page
+      .getByRole('switch', { name: 'Permitir modelos que entrenan con el contenido' })
+      .click();
+    await expect(page.getByRole('note')).toContainText('entrenar');
+    await expect(page.getByText(/todos los modelos de Gemini \(su nivel gratuito\)/)).toBeVisible();
+    await page.getByRole('button', { name: 'Guardar asistente', exact: true }).click();
+    await expect(page.getByText('Asistente guardado.', { exact: true })).toBeVisible();
+    await expect(page.getByText('El asistente está activo.', { exact: true })).toBeVisible();
+    await expect(row.getByText('La usa el asistente', { exact: true })).toBeVisible();
+  } finally {
+    await apiAssistantOff(request, admin);
+    await apiRemoveConnection(request, admin, connection.id);
+  }
+});

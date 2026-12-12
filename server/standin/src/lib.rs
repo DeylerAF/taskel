@@ -1,11 +1,14 @@
-//! The scripted stand-in of the two model providers (milestone M6-S, M6-A, M6-C; `docs/milestones/M6-assistant.md`). The gates use it
-//! in place of Meta and Anthropic: the integration tests run it in-process, and `taskel-standin` runs it for the e2e script.
+//! The scripted stand-in of the three model providers (milestone M6-S, M6-A, M6-C; `docs/milestones/M6-assistant.md`). The gates use
+//! it in place of Meta, Anthropic and Google Gemini: the integration tests run it in-process, and `taskel-standin` runs it for the e2e
+//! script.
 //! It is a test tool only. It is not part of the server binary, it never talks to a real provider, and it listens on loopback
 //! addresses only (`StandIn::start` refuses any other).
 //!
-//! Which profile a request speaks: a request with `anthropic-version` is the Anthropic profile, which must carry `x-api-key`
-//! and that version; any other request is the Meta profile, which must carry `Authorization: Bearer`. A missing header is `401`,
-//! the same as an invalid key, so a server that sends the wrong header fails a test.
+//! Which profile a request speaks: a request to a path under `/v1beta/openai/` is the Gemini profile (Chat Completions), which must
+//! carry `Authorization: Bearer`; on the `/v1/` paths, a request with `anthropic-version` is the Anthropic profile, which must carry
+//! `x-api-key` and that version, and any other request is the Meta profile, which must carry `Authorization: Bearer`. A missing header
+//! is `401`, the same as an invalid key, so a server that sends the wrong header fails a test. Gemini refuses an invalid key the way
+//! Google's API does, with `400` and the reason `API_KEY_INVALID`.
 //!
 //! What a key does is written into the key itself (a stand-in key is any text): a key with `invalid` is refused with `401`, one
 //! with `limited` is rate limited with `429` and `retry-after: 1`, one with `broken` gets `500`, and any other key gets the model
@@ -15,7 +18,9 @@
 //! is scripted, it gives a short text turn ([`Answers::Fixed`], the integration tests) or the reply that the request itself asks for
 //! ([`Answers::FromRequest`], the e2e suite, see [`reply_for_request`]). A turn is streamed in the events of the Messages format, with a
 //! ping and a keep-alive comment among them, and each event is sent in two pieces, so a client has to put them together. A reply can
-//! also cut the answer off after a number of events, or answer with an error status.
+//! also cut the answer off after a number of events, or answer with an error status. The Chat Completions endpoint of the Gemini profile
+//! (`POST /v1beta/openai/chat/completions`) answers the same replies as Chat Completions chunks: the text as `delta.content`, each tool
+//! call as `delta.tool_calls` pieces with an `extra_content` thought signature, the finish reason, a usage chunk and `[DONE]`.
 
 use std::{
     collections::VecDeque,
@@ -51,6 +56,26 @@ pub const META_MODELS: [&str; 7] = [
     "muse-wonder-1.0",
 ];
 
+/// The models of the Gemini list, in the order the list answers them: the free-tier models of Google's documentation.
+pub const GEMINI_MODELS: [&str; 4] = [
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+];
+
+/// The path of the Gemini model list, below the stand-in's origin (the server's `GEMINI_MODELS_PATH`).
+pub const GEMINI_MODELS_PATH: &str = "/v1beta/openai/models";
+
+/// The path of the Gemini Chat Completions endpoint, below the stand-in's origin (the server's `GEMINI_CHAT_PATH`).
+pub const GEMINI_CHAT_PATH: &str = "/v1beta/openai/chat/completions";
+
+/// The `extra_content` that the stand-in gives the tool call at `position` of a Gemini answer, as Gemini carries a thought signature.
+/// The server must send it back with the call in the next request.
+pub fn gemini_extra_content(position: usize) -> Value {
+    json!({ "google": { "thought_signature": format!("standin-signature-{position}") } })
+}
+
 /// The models of the Anthropic list: its ID, its display name and its line, in the order the list answers them.
 pub const ANTHROPIC_MODELS: [(&str, &str, &str); 7] = [
     ("claude-fable-5-2", "Claude Fable 5.2", "fable"),
@@ -75,6 +100,8 @@ pub enum Profile {
     Meta,
     /// Anthropic's Messages API: `x-api-key` and `anthropic-version`.
     Anthropic,
+    /// Google Gemini's OpenAI-compatible Chat Completions API: `Authorization: Bearer`.
+    Gemini,
 }
 
 /// What the stand-in does with a key.
@@ -306,17 +333,22 @@ fn router(shared: Shared) -> Router {
     Router::new()
         .route("/v1/models", get(list_models))
         .route("/v1/messages", post(messages))
+        .route(GEMINI_MODELS_PATH, get(gemini_list_models))
+        .route(GEMINI_CHAT_PATH, post(gemini_chat))
         .route("/__requests", get(requested_models))
         .fallback(not_found)
         .with_state(shared)
 }
 
-/// The model that each Messages request asked for, oldest first. A request without a model (a list request, or a body that is not
-/// JSON) is left out.
+/// The model that each Messages or Chat Completions request asked for, oldest first. A request without a model (a list request, or a
+/// body that is not JSON) is left out.
 fn models_of(recorded: &[Recorded]) -> Vec<String> {
     recorded
         .iter()
-        .filter(|request| request.method == "POST" && request.path == "/v1/messages")
+        .filter(|request| {
+            request.method == "POST"
+                && (request.path == "/v1/messages" || request.path == GEMINI_CHAT_PATH)
+        })
         .filter_map(|request| {
             request
                 .body
@@ -338,7 +370,7 @@ async fn requested_models(State(shared): State<Shared>) -> Json<Vec<String>> {
     Json(models_of(&recorded))
 }
 
-/// `GET /v1/models` of either profile.
+/// `GET /v1/models` of the Meta and Anthropic profiles.
 async fn list_models(
     State(shared): State<Shared>,
     method: Method,
@@ -346,20 +378,41 @@ async fn list_models(
     headers: HeaderMap,
 ) -> Response {
     let profile = profile_of(&headers);
-    shared.record(Recorded::new(profile, &method, &uri, &headers, Value::Null));
-    let key = match admit(profile, &headers) {
+    answer_list(&shared, profile, &method, &uri, &headers)
+}
+
+/// `GET /v1beta/openai/models` of the Gemini profile.
+async fn gemini_list_models(
+    State(shared): State<Shared>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    answer_list(&shared, Profile::Gemini, &method, &uri, &headers)
+}
+
+/// The model list of `profile`, or the refusal its key asks for.
+fn answer_list(
+    shared: &Shared,
+    profile: Profile,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Response {
+    shared.record(Recorded::new(profile, method, uri, headers, Value::Null));
+    let key = match admit(profile, headers) {
         Ok(key) => key,
         Err(answer) => return *answer,
     };
     match behaviour_of(&key) {
-        Behaviour::Invalid => refusal(StatusCode::UNAUTHORIZED, profile, NOT_ACCEPTED),
+        Behaviour::Invalid => invalid_key(profile),
         Behaviour::Limited => limited(profile),
         Behaviour::Broken => refusal(StatusCode::INTERNAL_SERVER_ERROR, profile, BROKEN),
         Behaviour::Accept => (StatusCode::OK, Json(model_list(profile))).into_response(),
     }
 }
 
-/// `POST /v1/messages` of either profile: the next scripted reply, streamed as the Messages events.
+/// `POST /v1/messages` of the Meta and Anthropic profiles: the next scripted reply, streamed as the Messages events.
 async fn messages(
     State(shared): State<Shared>,
     method: Method,
@@ -368,27 +421,76 @@ async fn messages(
     body: String,
 ) -> Response {
     let profile = profile_of(&headers);
-    let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    answer_turn(&shared, profile, &method, &uri, &headers, &body)
+}
+
+/// `POST /v1beta/openai/chat/completions` of the Gemini profile: the next scripted reply, streamed as Chat Completions chunks. A reply
+/// that the queue does not hold is decided on the Messages view of the request ([`messages_view`]).
+async fn gemini_chat(
+    State(shared): State<Shared>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    answer_turn(&shared, Profile::Gemini, &method, &uri, &headers, &body)
+}
+
+/// The answer of one turn request of `profile`: the refusal its key asks for, or the next reply.
+fn answer_turn(
+    shared: &Shared,
+    profile: Profile,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &str,
+) -> Response {
+    let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     shared.record(Recorded::new(
         profile,
-        &method,
-        &uri,
-        &headers,
+        method,
+        uri,
+        headers,
         request.clone(),
     ));
-    let key = match admit(profile, &headers) {
+    let key = match admit(profile, headers) {
         Ok(key) => key,
         Err(answer) => return *answer,
     };
     match behaviour_of(&key) {
-        Behaviour::Invalid => refusal(StatusCode::UNAUTHORIZED, profile, NOT_ACCEPTED),
+        Behaviour::Invalid => invalid_key(profile),
         Behaviour::Limited => limited(profile),
         Behaviour::Broken => refusal(StatusCode::INTERNAL_SERVER_ERROR, profile, BROKEN),
         Behaviour::Accept => {
-            let reply = shared
-                .next_reply()
-                .unwrap_or_else(|| default_reply(shared.answers, &request));
+            let reply = shared.next_reply().unwrap_or_else(|| {
+                let view = match profile {
+                    Profile::Gemini => messages_view(&request),
+                    Profile::Meta | Profile::Anthropic => request.clone(),
+                };
+                default_reply(shared.answers, &view)
+            });
             render(profile, &request, reply)
+        }
+    }
+}
+
+/// The refusal of a key that is not accepted: `401` on Meta and Anthropic; on Gemini `400` with the reason `API_KEY_INVALID`, the
+/// way Google's API refuses a key.
+fn invalid_key(profile: Profile) -> Response {
+    match profile {
+        Profile::Gemini => {
+            let body = json!([{
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{ "reason": "API_KEY_INVALID" }],
+                },
+            }]);
+            (StatusCode::BAD_REQUEST, Json(body)).into_response()
+        }
+        Profile::Meta | Profile::Anthropic => {
+            refusal(StatusCode::UNAUTHORIZED, profile, NOT_ACCEPTED)
         }
     }
 }
@@ -424,7 +526,7 @@ fn admit(profile: Profile, headers: &HeaderMap) -> Result<String, Box<Response>>
 /// The key a request carries in the header of its profile, when it carries one that is not empty.
 fn key_of(profile: Profile, headers: &HeaderMap) -> Option<String> {
     let key = match profile {
-        Profile::Meta => headers
+        Profile::Meta | Profile::Gemini => headers
             .get(header::AUTHORIZATION)?
             .to_str()
             .ok()?
@@ -498,6 +600,20 @@ pub fn model_list(profile: Profile) -> Value {
                 "last_id": ANTHROPIC_MODELS[ANTHROPIC_MODELS.len() - 1].0,
             })
         }
+        Profile::Gemini => {
+            let data: Vec<Value> = GEMINI_MODELS
+                .iter()
+                .map(|id| {
+                    json!({
+                        "id": id,
+                        "object": "model",
+                        "created": 1_763_000_000_u64,
+                        "owned_by": "google",
+                    })
+                })
+                .collect();
+            json!({ "object": "list", "data": data })
+        }
     }
 }
 
@@ -511,8 +627,24 @@ fn refusal(status: StatusCode, profile: Profile, message: &str) -> Response {
             "type": "error",
             "error": { "type": error_type(status), "message": message },
         }),
+        Profile::Gemini => json!([{
+            "error": { "code": status.as_u16(), "message": message, "status": google_status(status) },
+        }]),
     };
     (status, Json(body)).into_response()
+}
+
+/// The status name of Google's API for an HTTP status.
+fn google_status(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        400 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        403 => "PERMISSION_DENIED",
+        404 => "NOT_FOUND",
+        429 => "RESOURCE_EXHAUSTED",
+        503 => "UNAVAILABLE",
+        _ => "INTERNAL",
+    }
 }
 
 /// The error type of a status, as the Anthropic profile names it.
@@ -538,9 +670,13 @@ fn limited(profile: Profile) -> Response {
 
 /// The answer to a scripted reply.
 fn render(profile: Profile, request: &Value, reply: Reply) -> Response {
+    let events_of = |turn: &Turn| match profile {
+        Profile::Gemini => chat_chunks(request, turn),
+        Profile::Meta | Profile::Anthropic => events(request, turn),
+    };
     match reply {
-        Reply::Turn(turn) => event_stream(&events(request, &turn), None),
-        Reply::Cut { turn, after } => event_stream(&events(request, &turn), Some(after)),
+        Reply::Turn(turn) => event_stream(&events_of(&turn), None),
+        Reply::Cut { turn, after } => event_stream(&events_of(&turn), Some(after)),
         Reply::Status {
             status,
             message,
@@ -647,6 +783,169 @@ fn events(request: &Value, turn: &Turn) -> Vec<String> {
     ));
     out.push(event("message_stop", &json!({ "type": "message_stop" })));
     out
+}
+
+/// The chunks of a turn in the Chat Completions format, in order: the role, a keep-alive comment, the text of each text block as
+/// `delta.content` pieces, each tool call as `delta.tool_calls` pieces (its index, id, name and `extra_content` first, then its
+/// arguments), the finish reason (`stop`, `tool_calls`, `length` or `content_filter`), the usage chunk and `[DONE]`. Thinking blocks
+/// are not sent: a Chat Completions answer carries none.
+fn chat_chunks(request: &Value, turn: &Turn) -> Vec<String> {
+    let model = request
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let chunk = |choice: Value| {
+        data(&json!({
+            "id": "chatcmpl-standin",
+            "object": "chat.completion.chunk",
+            "created": 1_763_000_000_u64,
+            "model": model,
+            "choices": [choice],
+        }))
+    };
+    let mut out = vec![
+        chunk(json!({ "index": 0, "delta": { "role": "assistant" }, "finish_reason": null })),
+        ": keep-alive\n\n".to_owned(),
+    ];
+    let mut calls = 0_usize;
+    for block in &turn.blocks {
+        match block {
+            Block::Text(text) => {
+                for piece in pieces_of(text, 5) {
+                    out.push(chunk(
+                        json!({ "index": 0, "delta": { "content": piece }, "finish_reason": null }),
+                    ));
+                }
+            }
+            Block::Thinking { .. } | Block::RedactedThinking(_) => {}
+            Block::ToolUse {
+                id,
+                name,
+                input_json,
+            } => {
+                out.push(chunk(json!({
+                    "index": 0,
+                    "delta": { "tool_calls": [{
+                        "index": calls,
+                        "id": id,
+                        "type": "function",
+                        "function": { "name": name, "arguments": "" },
+                        "extra_content": gemini_extra_content(calls),
+                    }] },
+                    "finish_reason": null,
+                })));
+                for piece in pieces_of(input_json, 6) {
+                    out.push(chunk(json!({
+                        "index": 0,
+                        "delta": { "tool_calls": [{ "index": calls, "function": { "arguments": piece } }] },
+                        "finish_reason": null,
+                    })));
+                }
+                calls += 1;
+            }
+        }
+    }
+    let finish = match turn.stop_reason {
+        "tool_use" => "tool_calls",
+        "max_tokens" => "length",
+        "refusal" => "content_filter",
+        _ => "stop",
+    };
+    out.push(chunk(
+        json!({ "index": 0, "delta": {}, "finish_reason": finish }),
+    ));
+    out.push(data(&json!({
+        "id": "chatcmpl-standin",
+        "object": "chat.completion.chunk",
+        "created": 1_763_000_000_u64,
+        "model": model,
+        "choices": [],
+        "usage": {
+            "prompt_tokens": turn.input_tokens,
+            "completion_tokens": turn.output_tokens,
+            "total_tokens": turn.input_tokens + turn.output_tokens,
+        },
+    })));
+    out.push("data: [DONE]\n\n".to_owned());
+    out
+}
+
+/// One Chat Completions chunk: a data line without an event name.
+fn data(value: &Value) -> String {
+    format!("data: {value}\n\n")
+}
+
+/// The Messages view of a Chat Completions request, which [`reply_for_request`] reads: the system message is left out, a user message
+/// keeps its text (a string, or its text parts as text blocks), an assistant message becomes its text block and a `tool_use` block per
+/// tool call, and the `tool` messages that follow it become one user message of `tool_result` blocks.
+pub fn messages_view(request: &Value) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let messages = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for message in messages {
+        match message["role"].as_str() {
+            Some("user") => {
+                let content = match &message["content"] {
+                    Value::Array(parts) => Value::Array(
+                        parts
+                            .iter()
+                            .filter(|part| part["type"] == "text")
+                            .map(|part| json!({ "type": "text", "text": part["text"] }))
+                            .collect(),
+                    ),
+                    other => other.clone(),
+                };
+                out.push(json!({ "role": "user", "content": content }));
+            }
+            Some("assistant") => {
+                let mut blocks = Vec::new();
+                if let Some(text) = message["content"].as_str()
+                    && !text.is_empty()
+                {
+                    blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for call in message["tool_calls"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    let input: Value = call["function"]["arguments"]
+                        .as_str()
+                        .and_then(|arguments| serde_json::from_str(arguments).ok())
+                        .unwrap_or_else(|| json!({}));
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": call["id"],
+                        "name": call["function"]["name"],
+                        "input": input,
+                    }));
+                }
+                out.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            Some("tool") => {
+                let result = json!({
+                    "type": "tool_result",
+                    "tool_use_id": message["tool_call_id"],
+                    "content": message["content"],
+                });
+                if out.last().is_some_and(has_tool_result) {
+                    if let Some(blocks) = out
+                        .last_mut()
+                        .and_then(|last| last["content"].as_array_mut())
+                    {
+                        blocks.push(result);
+                    }
+                } else {
+                    out.push(json!({ "role": "user", "content": [result] }));
+                }
+            }
+            _ => {}
+        }
+    }
+    json!({ "model": request.get("model").cloned().unwrap_or(Value::Null), "messages": out })
 }
 
 /// The events of one block: its start, its deltas and its stop.
@@ -1166,6 +1465,117 @@ mod tests {
             text_of(&turn),
             "¿Qué pasos permiten reproducir el problema?"
         );
+    }
+
+    #[test]
+    fn a_chat_completions_request_is_read_through_its_messages_view() {
+        let chat = json!({
+            "model": "gemini-3.8-flash",
+            "messages": [
+                { "role": "system", "content": "You help." },
+                { "role": "user", "content": [
+                    { "type": "text", "text": "Context: the projects." },
+                    { "type": "text", "text": "The export button does nothing." }
+                ] },
+            ],
+        });
+        let turn = turn_of(reply_for_request(&messages_view(&chat)));
+        assert_eq!(turn.stop_reason, "tool_use");
+        let [Block::ToolUse { input_json, .. }] = turn.blocks.as_slice() else {
+            panic!("expected one tool call, got {:?}", turn.blocks);
+        };
+        let input: Value = serde_json::from_str(input_json).expect("the input is JSON");
+        assert_eq!(
+            input["title"], "The export button does nothing.",
+            "the user's own text part decides, not the context"
+        );
+
+        let after_tool = json!({
+            "model": "gemini-3.8-flash",
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "The export button does nothing." }] },
+                { "role": "assistant", "content": null, "tool_calls": [{
+                    "id": "toolu_standin_draft", "type": "function",
+                    "function": { "name": DRAFT_TOOL, "arguments": "{\"title\":\"x\"}" }
+                }] },
+                { "role": "tool", "tool_call_id": "toolu_standin_draft", "content": "Written: title." },
+            ],
+        });
+        let view = messages_view(&after_tool);
+        assert_eq!(
+            view["messages"][1]["content"][0]["input"],
+            json!({ "title": "x" })
+        );
+        assert_eq!(view["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(
+            text_of(&turn_of(reply_for_request(&view))),
+            "Which steps reproduce the problem?"
+        );
+    }
+
+    #[test]
+    fn a_turn_is_streamed_as_chat_completions_chunks_that_end_with_usage_and_done() {
+        let request = json!({ "model": "gemini-3.8-flash", "messages": [] });
+        let turn = Turn {
+            blocks: vec![
+                Block::Text("Hello".to_owned()),
+                Block::ToolUse {
+                    id: "call_a".to_owned(),
+                    name: DRAFT_TOOL.to_owned(),
+                    input_json: "{\"title\":\"Printer\"}".to_owned(),
+                },
+            ],
+            stop_reason: "tool_use",
+            input_tokens: 40,
+            output_tokens: 20,
+        };
+        let chunks = chat_chunks(&request, &turn);
+        assert_eq!(chunks.last().map(String::as_str), Some("data: [DONE]\n\n"));
+        let values: Vec<Value> = chunks
+            .iter()
+            .filter_map(|chunk| chunk.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str(data.trim()).ok())
+            .collect();
+        let text: String = values
+            .iter()
+            .filter_map(|value| value["choices"][0]["delta"]["content"].as_str())
+            .collect();
+        assert_eq!(text, "Hello");
+        let arguments: String = values
+            .iter()
+            .filter_map(|value| {
+                value["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"].as_str()
+            })
+            .collect();
+        assert_eq!(arguments, "{\"title\":\"Printer\"}");
+        assert!(values.iter().any(|value| {
+            value["choices"][0]["delta"]["tool_calls"][0]["extra_content"]
+                == gemini_extra_content(0)
+        }));
+        assert!(
+            values
+                .iter()
+                .any(|value| value["choices"][0]["finish_reason"] == "tool_calls")
+        );
+        let usage = values
+            .iter()
+            .find(|value| value["usage"].is_object())
+            .expect("a usage chunk");
+        assert_eq!(usage["usage"]["prompt_tokens"], 40);
+        assert_eq!(usage["usage"]["completion_tokens"], 20);
+    }
+
+    #[test]
+    fn the_gemini_list_has_the_free_tier_models_in_the_openai_shape() {
+        let list = model_list(Profile::Gemini);
+        assert_eq!(list["object"], "list");
+        let ids: Vec<&str> = list["data"]
+            .as_array()
+            .expect("the data")
+            .iter()
+            .filter_map(|model| model["id"].as_str())
+            .collect();
+        assert_eq!(ids, GEMINI_MODELS);
     }
 
     #[test]

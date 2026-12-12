@@ -1,15 +1,19 @@
-//! The two provider profiles of the ticket assistant (milestone M6, decisions in `docs/milestones/M6-assistant.md`): one wire format,
-//! the Messages format, and the requests around it. A profile fixes its address, its headers and the paths below, and the server
-//! sends only what the provider's documentation lists. Each path is one constant, so a change of a provider's API is one edit.
+//! The three provider profiles of the ticket assistant (milestone M6, decisions in `docs/milestones/M6-assistant.md`): two wire
+//! formats, the Messages format (Meta and Anthropic) and the Chat Completions format (Google Gemini, through its OpenAI-compatible
+//! API), and the requests around them. A profile fixes its address, its headers and the paths below, and the server sends only what
+//! the provider's documentation lists. Each path is one constant, so a change of a provider's API is one edit.
 //!
-//! Sources (`docs/research/meta-model-api.md` and `docs/research/claude-api-assistant.md`, read on 2026-11-14):
+//! Sources (`docs/research/meta-model-api.md`, `docs/research/claude-api-assistant.md`, read on 2026-11-14, and
+//! `docs/research/gemini-openai-api.md`, read on 2026-12-12):
 //! - Meta: `GET https://api.meta.ai/v1/models` with `Authorization: Bearer`; the list is `{"object":"list","data":[{"id",…}]}`.
 //! - Anthropic: `GET https://api.anthropic.com/v1/models` with `x-api-key` and `anthropic-version`; the list is
 //!   `{"data":[{"id",…}],"has_more",…}`.
+//! - Gemini: `GET https://generativelanguage.googleapis.com/v1beta/openai/models` with `Authorization: Bearer`; the list is the
+//!   OpenAI one, `{"object":"list","data":[{"id",…}]}`.
 //!
-//! This module holds the constants, the errors and the HTTP client of both profiles, and the connection test's model list. The
-//! Messages requests and their answers are in `assistant::messages` and `assistant::stream`. The domain decides what a result
-//! means (`domain::model_connections`).
+//! This module holds the constants, the errors and the HTTP client of the profiles, and the connection test's model list. The
+//! Messages requests and their answers are in `assistant::messages` and `assistant::stream`, the Chat Completions ones in
+//! `assistant::chat`. The domain decides what a result means (`domain::model_connections`).
 
 use std::{net::SocketAddr, time::Duration};
 
@@ -35,6 +39,14 @@ pub const ANTHROPIC_BASE: &str = "https://api.anthropic.com";
 pub const ANTHROPIC_MODELS_PATH: &str = "/v1/models";
 /// Path of the Anthropic Messages endpoint, below [`ANTHROPIC_BASE`].
 pub const ANTHROPIC_MESSAGES_PATH: &str = "/v1/messages";
+/// Fixed address of the Gemini profile (the origin; the paths below are added to it). Google's OpenAI-compatible API, which Google
+/// labels beta.
+pub const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com";
+/// Path of the Gemini model list, below [`GEMINI_BASE`].
+pub const GEMINI_MODELS_PATH: &str = "/v1beta/openai/models";
+/// Path of the Gemini Chat Completions endpoint, below [`GEMINI_BASE`].
+pub const GEMINI_CHAT_PATH: &str = "/v1beta/openai/chat/completions";
+
 /// The `anthropic-version` header that both the list and the Messages requests send.
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// The `anthropic-beta` value that the `fallbacks` parameter needs (the `claude-api` skill, "Refusal fallbacks").
@@ -72,15 +84,31 @@ pub const fn models_path(provider: ModelProvider) -> &'static str {
     match provider {
         ModelProvider::Meta => META_MODELS_PATH,
         ModelProvider::Anthropic => ANTHROPIC_MODELS_PATH,
+        ModelProvider::Gemini => GEMINI_MODELS_PATH,
     }
 }
 
-/// The path of the Messages endpoint of `provider`, below its address.
+/// The path of the endpoint that answers a turn of `provider`, below its address: the Messages endpoint of Meta and Anthropic, the
+/// Chat Completions endpoint of Gemini.
 pub const fn messages_path(provider: ModelProvider) -> &'static str {
     match provider {
         ModelProvider::Meta => META_MESSAGES_PATH,
         ModelProvider::Anthropic => ANTHROPIC_MESSAGES_PATH,
+        ModelProvider::Gemini => GEMINI_CHAT_PATH,
     }
+}
+
+/// The address of the model list of `provider` at `base`. Meta and Anthropic take `limit`; Gemini's documentation lists no query, so
+/// none is sent to it.
+fn models_url(provider: ModelProvider, base: &str) -> Option<Url> {
+    let path = models_path(provider);
+    let raw = match provider {
+        ModelProvider::Meta | ModelProvider::Anthropic => {
+            format!("{base}{path}?limit={LIST_LIMIT}")
+        }
+        ModelProvider::Gemini => format!("{base}{path}"),
+    };
+    Url::parse(&raw).ok()
 }
 
 /// What a provider's model list said. The domain turns it into the result the administrator sees.
@@ -129,14 +157,18 @@ pub enum ProviderError {
     /// The stream sent an error event. `retryable` is true when the provider calls the condition temporary.
     #[error("the provider reported an error during the answer")]
     Stream { retryable: bool },
-    /// The answer does not follow the Messages format.
-    #[error("the answer does not follow the Messages format")]
+    /// The answer does not follow the format of the profile (Messages, or Chat Completions for Gemini).
+    #[error("the answer does not follow the format of the profile")]
     Protocol,
 }
 
-/// The two fixed hosts. Their names are resolved as they are: their addresses are public, and a network whose own DNS answers them
+/// The fixed hosts. Their names are resolved as they are: their addresses are public, and a network whose own DNS answers them
 /// differently must not stop the provider.
-const FIXED_HOSTS: [&str; 2] = ["api.meta.ai", "api.anthropic.com"];
+const FIXED_HOSTS: [&str; 3] = [
+    "api.meta.ai",
+    "api.anthropic.com",
+    "generativelanguage.googleapis.com",
+];
 
 /// Resolves the names of the calls, and refuses a name that points inside this machine or its private networks (milestone M6,
 /// security review): a name whose addresses are all loopback, private, shared, link-local, multicast or unspecified resolves to
@@ -209,10 +241,7 @@ impl ProviderClient {
         base: &str,
         key: &ApiKey,
     ) -> ModelList {
-        let Ok(url) = Url::parse(&format!(
-            "{base}{}?limit={LIST_LIMIT}",
-            models_path(provider)
-        )) else {
+        let Some(url) = models_url(provider, base) else {
             return ModelList::Error;
         };
         let Ok(headers) = list_headers(provider, key) else {
@@ -232,6 +261,19 @@ impl ProviderClient {
         };
         match answer.status().as_u16() {
             401 | 403 => return ModelList::InvalidKey,
+            // Gemini may refuse a key with 400 and a reason that names the key (`is_key_error`).
+            400 if provider == ModelProvider::Gemini => {
+                let refused_key = read_capped(&mut answer)
+                    .await
+                    .ok()
+                    .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+                    .is_some_and(|body| is_key_error(&body));
+                return if refused_key {
+                    ModelList::InvalidKey
+                } else {
+                    ModelList::Error
+                };
+            }
             429 => return ModelList::RateLimited,
             200..=299 => {}
             _ => return ModelList::Error,
@@ -242,6 +284,9 @@ impl ProviderClient {
             Err(ReadError::Failed) => return ModelList::Error,
         };
         match model_ids(&body) {
+            Some(ids) if provider == ModelProvider::Gemini => {
+                ModelList::Models(ids.into_iter().map(bare_model_id).collect())
+            }
             Some(ids) => ModelList::Models(ids),
             None => ModelList::Error,
         }
@@ -253,7 +298,7 @@ fn list_headers(provider: ModelProvider, key: &ApiKey) -> Result<HeaderMap, ()> 
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     match provider {
-        ModelProvider::Meta => {
+        ModelProvider::Meta | ModelProvider::Gemini => {
             let mut value =
                 HeaderValue::from_str(&format!("Bearer {}", key.as_str())).map_err(|_| ())?;
             // A header that carries the key is sensitive: HTTP stacks and logs keep it out of their output (M5-0S, item 5).
@@ -299,7 +344,21 @@ async fn read_capped(answer: &mut reqwest::Response) -> Result<Vec<u8>, ReadErro
     }
 }
 
-/// The IDs in the `data` array of a model list, which both providers use. `None` when the answer has no such array or an item
+/// A Gemini model ID without the `models/` prefix that Google's own API puts before it, so the ID is the one a Chat Completions
+/// request names (and one that `validation::model_id` accepts). An ID without the prefix stays as it is.
+pub fn bare_model_id(id: String) -> String {
+    id.strip_prefix("models/").map(str::to_owned).unwrap_or(id)
+}
+
+/// Whether an error body of Gemini says that the key is refused. Google's API answers a key it does not accept with `400` and the
+/// reason `API_KEY_INVALID` ("API key not valid"), not with `401`, so the client reads the reason. The body can be one error object or
+/// a list of them; only these words are looked for, and the text is never returned or logged.
+pub fn is_key_error(body: &serde_json::Value) -> bool {
+    let text = body.to_string();
+    text.contains("API_KEY_INVALID") || text.to_ascii_lowercase().contains("api key not valid")
+}
+
+/// The IDs in the `data` array of a model list, which every provider uses. `None` when the answer has no such array or an item
 /// without an `id`. The rest of the answer is never read: its text is not shown to anyone.
 pub fn model_ids(body: &[u8]) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -345,6 +404,58 @@ mod tests {
         assert_eq!(messages_path(ModelProvider::Anthropic), "/v1/messages");
         assert_eq!(META_BASE, "https://api.meta.ai");
         assert_eq!(ANTHROPIC_BASE, "https://api.anthropic.com");
+        assert_eq!(models_path(ModelProvider::Gemini), "/v1beta/openai/models");
+        assert_eq!(
+            messages_path(ModelProvider::Gemini),
+            "/v1beta/openai/chat/completions"
+        );
+        assert_eq!(GEMINI_BASE, "https://generativelanguage.googleapis.com");
+        assert!(FIXED_HOSTS.contains(&"generativelanguage.googleapis.com"));
+    }
+
+    #[test]
+    fn the_list_takes_a_limit_on_meta_and_anthropic_and_no_query_on_gemini() {
+        assert_eq!(
+            models_url(ModelProvider::Meta, META_BASE)
+                .expect("a URL")
+                .as_str(),
+            "https://api.meta.ai/v1/models?limit=100"
+        );
+        assert_eq!(
+            models_url(ModelProvider::Gemini, GEMINI_BASE)
+                .expect("a URL")
+                .as_str(),
+            "https://generativelanguage.googleapis.com/v1beta/openai/models"
+        );
+    }
+
+    #[test]
+    fn gemini_reads_the_key_as_a_bearer_and_its_ids_lose_the_models_prefix() {
+        let key = ApiKey::new("sk-test-key-1234".to_owned());
+        let gemini = list_headers(ModelProvider::Gemini, &key).expect("headers");
+        assert_eq!(
+            gemini.get(AUTHORIZATION).expect("bearer"),
+            "Bearer sk-test-key-1234"
+        );
+        assert!(gemini.get(AUTHORIZATION).expect("bearer").is_sensitive());
+        assert!(gemini.get("x-api-key").is_none());
+
+        assert_eq!(
+            bare_model_id("models/gemini-3.8-flash".to_owned()),
+            "gemini-3.8-flash"
+        );
+        assert_eq!(
+            bare_model_id("gemini-3.5-flash-lite".to_owned()),
+            "gemini-3.5-flash-lite"
+        );
+    }
+
+    #[test]
+    fn a_400_that_names_the_key_is_a_refused_key() {
+        let invalid = serde_json::json!([{ "error": { "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT", "details": [{ "reason": "API_KEY_INVALID" }] } }]);
+        assert!(is_key_error(&invalid));
+        let other = serde_json::json!({ "error": { "code": 400, "message": "Invalid value at 'messages'", "status": "INVALID_ARGUMENT" } });
+        assert!(!is_key_error(&other));
     }
 
     #[test]

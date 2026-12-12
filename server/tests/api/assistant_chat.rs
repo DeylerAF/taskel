@@ -2472,3 +2472,137 @@ async fn a_call_whose_connection_is_removed_meanwhile_ends_with_a_closed_convers
         "a refused call reserves nothing"
     );
 }
+
+/// A conversation on the Gemini profile (milestone M6, "Gemini"): the exchange is the same, over Chat Completions. The tool fills the
+/// draft, the answer streams and is stored as Messages blocks, the next message sends the stored call back as a `tool_calls` entry with
+/// the `extra_content` Gemini gave it, and the tokens of the usage chunks are counted.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gemini_conversation_fills_the_draft_streams_its_answer_and_sends_its_calls_back(
+    pool: PgPool,
+) {
+    let h = harness(&pool, &[]).await;
+    let (client, _ana, ana) = acme(&pool).await;
+    work::project(&h.app, &h.admin, "ACM", Some(client)).await;
+    let created = common::send(
+        h.app.clone(),
+        common::json(
+            "POST",
+            "/api/v1/admin/model-connections",
+            Some(h.admin.as_str()),
+            &json!({
+                "label": "Gemini free tier",
+                "provider": "gemini",
+                "api_key": KEY,
+                "base_url": h.standin.base_url(),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
+    let id = created.json()["id"].as_str().expect("the id").to_owned();
+    // Every Gemini model trains on the content (its free tier), so the switch is on.
+    settings(&h, &id, "gemini-3.8-flash", true).await;
+
+    let seen = status(&h, &ana).await;
+    assert_eq!(seen["available"], true, "{seen}");
+    assert_eq!(seen["provider"], "gemini");
+    assert_eq!(seen["trains_on_content"], true);
+
+    let session = open(&h, &ana, blank()).await;
+    let usage_before = usage(&pool).await;
+    h.standin.script([
+        Scripted::Turn(tool_turn(
+            "call_gemini",
+            &json!({
+                "kind": "bug",
+                "title": "Export fails",
+                "description": "The CSV export fails after 20 rows.",
+                "project": null, "priority": null, "steps_to_reproduce": null,
+                "expected_behavior": null, "actual_behavior": null, "environment": null,
+            }),
+        )),
+        Scripted::Turn(Turn::text("Thanks. Which browser do you use?")),
+        Scripted::Turn(Turn::text("Thanks, noted.")),
+    ]);
+
+    let reply = say(
+        &h,
+        &ana,
+        &session,
+        "The CSV export fails after 20 rows.",
+        blank(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let events = events(&reply);
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.first(), Some(&"draft"), "{names:?}");
+    assert_eq!(names.last(), Some(&"done"), "{names:?}");
+    let draft = data_of(&events, "draft")[0];
+    assert_eq!(draft["changed"], json!(["kind", "title", "description"]));
+    assert_eq!(streamed_text(&events), "Thanks. Which browser do you use?");
+
+    let stored = read(&h, &ana, &session).await.json();
+    assert_eq!(stored["draft"]["title"], "Export fails");
+    assert_eq!(
+        stored["transcript"][1]["text"],
+        "Thanks. Which browser do you use?"
+    );
+
+    let usage_after = usage(&pool).await;
+    assert_eq!(usage_after.0 - usage_before.0, 20 + 12, "the input tokens");
+    assert_eq!(usage_after.1 - usage_before.1, 9 + 7, "the output tokens");
+
+    // The tool's result goes back as a `tool` message after the call, in the same exchange.
+    let sent = h.standin.requests();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent.iter()
+            .all(|request| request.profile == taskel_standin::Profile::Gemini
+                && request.path == "/v1beta/openai/chat/completions")
+    );
+    let second = sent[1].body["messages"].as_array().expect("the messages");
+    assert_eq!(second[0]["role"], "system");
+    assert_eq!(second[1]["role"], "user");
+    let parts = second[1]["content"].as_array().expect("the text parts");
+    assert_eq!(
+        parts.last().map(|part| part["text"].clone()),
+        Some(json!("The CSV export fails after 20 rows.")),
+        "the user's own text is the last part"
+    );
+    assert_eq!(second[2]["tool_calls"][0]["id"], "call_gemini");
+    assert_eq!(second[3]["role"], "tool");
+    assert_eq!(second[3]["tool_call_id"], "call_gemini");
+    assert!(
+        second[3]["content"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+
+    // The next message sends the stored history back: the call with its thought signature, its result, and the answer's text.
+    let next = say(&h, &ana, &session, "In Firefox.", blank()).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.text());
+    let sent = h.standin.requests();
+    assert_eq!(sent.len(), 3);
+    let third = sent[2].body["messages"].as_array().expect("the messages");
+    let call = third
+        .iter()
+        .find(|message| message["tool_calls"].is_array())
+        .expect("the stored call");
+    assert_eq!(call["tool_calls"][0]["id"], "call_gemini");
+    assert_eq!(
+        call["tool_calls"][0]["extra_content"],
+        taskel_standin::gemini_extra_content(0),
+        "the stored call keeps the extra content Gemini gave it"
+    );
+    assert!(third.iter().any(|message| message["role"] == "assistant"
+        && message["content"] == "Thanks. Which browser do you use?"));
+    assert_eq!(
+        third
+            .last()
+            .and_then(|message| message["content"].as_array())
+            .and_then(|parts| parts.last())
+            .map(|part| part["text"].clone()),
+        Some(json!("In Firefox."))
+    );
+}

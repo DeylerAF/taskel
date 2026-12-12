@@ -1,7 +1,8 @@
 //! Integration tests of the Messages client (milestone M6-A, docs/milestones/M6-assistant.md, "Tests" → "Profiles" and "Exchanges"):
 //! the request of each profile, its address, its headers and its top-level fields as the stand-in receives them; the streamed
 //! answers (a tool call followed by text, several tool calls, refusal, max_tokens); the retries of the upstream failures; a rejected
-//! key; a stream cut in the middle; the binding error and its single retry; and what the logs of a call hold.
+//! key; a stream cut in the middle; the binding error and its single retry; and what the logs of a call hold. The Gemini profile's
+//! Chat Completions requests and streams are checked the same way, through the same client (milestone M6, "Gemini").
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -931,5 +932,320 @@ async fn the_logs_of_a_call_hold_neither_the_key_nor_the_message_body() {
     assert!(
         !logged.contains("CONFIDENTIAL-BODY-7731"),
         "a log line holds the message body: {logged}"
+    );
+}
+
+// The Gemini profile: Chat Completions behind the same request, stream and events (milestone M6, "Gemini").
+
+#[tokio::test]
+async fn the_gemini_request_has_its_path_its_bearer_and_the_chat_completions_fields() {
+    let standin = start().await;
+    let answer = drain(
+        &quick(),
+        ModelProvider::Gemini,
+        &standin.base_url(),
+        &key(),
+        &request("gemini-3.8-flash", vec![user("Hello")]),
+    )
+    .await
+    .expect("the answer");
+    assert_eq!(text_of(&answer), "Scripted answer.");
+
+    let requests = standin.requests();
+    assert_eq!(requests.len(), 1, "one request, no retry");
+    let sent = &requests[0];
+    assert_eq!(sent.profile, Profile::Gemini);
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.path, "/v1beta/openai/chat/completions");
+    assert_eq!(sent.query, None);
+    assert_eq!(profile_headers(sent), ["authorization", "content-type"]);
+    assert_eq!(
+        header_of(sent, "authorization").as_deref(),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert_eq!(
+        keys_of(&sent.body),
+        [
+            "max_tokens",
+            "messages",
+            "model",
+            "reasoning_effort",
+            "stream",
+            "stream_options",
+            "tool_choice",
+            "tools"
+        ]
+    );
+    assert_eq!(sent.body["model"], "gemini-3.8-flash");
+    assert_eq!(sent.body["stream"], json!(true));
+    assert_eq!(
+        sent.body["stream_options"],
+        json!({ "include_usage": true })
+    );
+    assert_eq!(sent.body["max_tokens"], json!(4_000));
+    assert_eq!(sent.body["reasoning_effort"], json!("high"));
+    assert_eq!(sent.body["tool_choice"], json!("auto"));
+    assert_eq!(sent.body["tools"][0]["type"], json!("function"));
+    assert_eq!(
+        sent.body["tools"][0]["function"]["name"],
+        json!("update_ticket_draft")
+    );
+    assert_eq!(
+        sent.body["tools"][0]["function"]["parameters"],
+        tool().input_schema,
+        "the schema goes as it is"
+    );
+    assert_eq!(
+        sent.body["messages"],
+        json!([
+            { "role": "system", "content": "You help a customer write a ticket." },
+            { "role": "user", "content": "Hello" }
+        ])
+    );
+}
+
+#[tokio::test]
+async fn gemini_refuses_an_effort_above_high_and_sends_nothing() {
+    let standin = start().await;
+    let mut xhigh = request("gemini-3.8-flash", vec![user("Hello")]);
+    xhigh.effort = Effort::Xhigh;
+    let outcome = drain(
+        &quick(),
+        ModelProvider::Gemini,
+        &standin.base_url(),
+        &key(),
+        &xhigh,
+    )
+    .await;
+    assert_eq!(outcome, Err(ProviderError::Unsupported));
+    assert!(standin.requests().is_empty(), "nothing was sent");
+}
+
+#[tokio::test]
+async fn a_gemini_answer_of_text_and_a_tool_call_comes_back_as_messages_blocks() {
+    let standin = start().await;
+    standin.script([Reply::Turn(Turn {
+        blocks: vec![
+            Block::Text("I wrote the title.".to_owned()),
+            Block::ToolUse {
+                id: "call_1".to_owned(),
+                name: "update_ticket_draft".to_owned(),
+                input_json: "{\"title\": \"Printer offline\"}".to_owned(),
+            },
+        ],
+        stop_reason: "tool_use",
+        input_tokens: 40,
+        output_tokens: 20,
+    })]);
+    let events = drain(
+        &quick(),
+        ModelProvider::Gemini,
+        &standin.base_url(),
+        &key(),
+        &request("gemini-3.8-flash", vec![user("The printer is offline")]),
+    )
+    .await
+    .expect("the answer");
+
+    assert_eq!(text_of(&events), "I wrote the title.");
+    assert!(events.contains(&Event::Stop(StopReason::ToolUse)));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Usage(usage) if usage.input_tokens == 40 && usage.output_tokens == 20
+    )));
+    let message = complete(&events);
+    assert_eq!(message.stop_reason, StopReason::ToolUse);
+    assert_eq!(
+        message.content,
+        vec![
+            json!({ "type": "text", "text": "I wrote the title." }),
+            json!({
+                "type": "tool_use",
+                "id": "call_1",
+                "name": "update_ticket_draft",
+                "input": { "title": "Printer offline" },
+                "extra_content": taskel_standin::gemini_extra_content(0),
+            }),
+        ]
+    );
+    assert_eq!(message.tool_calls.len(), 1);
+    assert_eq!(message.tool_calls[0].index, 1);
+    assert_eq!(
+        message.tool_calls[0].input,
+        Ok(json!({ "title": "Printer offline" }))
+    );
+}
+
+#[tokio::test]
+async fn the_next_gemini_request_sends_the_call_back_with_its_extra_content_and_its_result() {
+    let standin = start().await;
+    standin.script([
+        Reply::Turn(Turn {
+            blocks: vec![Block::ToolUse {
+                id: "call_9".to_owned(),
+                name: "update_ticket_draft".to_owned(),
+                input_json: "{\"title\": \"Printer\", \"description\": \"Línea ñ €\"}".to_owned(),
+            }],
+            stop_reason: "tool_use",
+            input_tokens: 50,
+            output_tokens: 30,
+        }),
+        Reply::Turn(Turn::text("Done.")),
+    ]);
+    let client = quick();
+    let first = drain(
+        &client,
+        ModelProvider::Gemini,
+        &standin.base_url(),
+        &key(),
+        &request("gemini-3.8-flash", vec![user("My printer is offline.")]),
+    )
+    .await
+    .expect("the first answer");
+    let answer = complete(&first);
+
+    let second = request(
+        "gemini-3.8-flash",
+        vec![
+            user("My printer is offline."),
+            json!({ "role": "assistant", "content": answer.content }),
+            json!({
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": "call_9", "content": "Draft updated." }]
+            }),
+        ],
+    );
+    let events = drain(
+        &client,
+        ModelProvider::Gemini,
+        &standin.base_url(),
+        &key(),
+        &second,
+    )
+    .await
+    .expect("the second answer");
+    assert_eq!(text_of(&events), "Done.");
+
+    let sent = standin.requests();
+    assert_eq!(sent.len(), 2);
+    let messages = &sent[1].body["messages"];
+    assert_eq!(
+        messages[2],
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": "call_9",
+                "type": "function",
+                "function": {
+                    "name": "update_ticket_draft",
+                    "arguments": serde_json::to_string(&json!({ "title": "Printer", "description": "Línea ñ €" })).expect("JSON"),
+                },
+                "extra_content": taskel_standin::gemini_extra_content(0),
+            }],
+        }),
+        "the call goes back with the thought signature Gemini gave it"
+    );
+    assert_eq!(
+        messages[3],
+        json!({ "role": "tool", "tool_call_id": "call_9", "content": "Draft updated." })
+    );
+    assert_eq!(sent[0].body["tools"], sent[1].body["tools"]);
+    assert_eq!(sent[0].body["messages"][0], sent[1].body["messages"][0]);
+}
+
+#[tokio::test]
+async fn a_503_from_gemini_is_retried_and_a_refused_gemini_key_is_not() {
+    let standin = start().await;
+    standin.script([
+        Reply::Status {
+            status: 503,
+            message: "The model is overloaded.".to_owned(),
+            retry_after: None,
+        },
+        Reply::Turn(Turn::text("Here.")),
+    ]);
+    let events = drain(
+        &quick(),
+        ModelProvider::Gemini,
+        &standin.base_url(),
+        &key(),
+        &request("gemini-3.8-flash", vec![user("Hello")]),
+    )
+    .await
+    .expect("the answer after the retry");
+    assert_eq!(text_of(&events), "Here.");
+    assert_eq!(standin.requests().len(), 2);
+
+    // Google refuses a key with 400 and the reason API_KEY_INVALID: a refused key, sent once.
+    let refused = start().await;
+    let outcome = drain(
+        &quick(),
+        ModelProvider::Gemini,
+        &refused.base_url(),
+        &ApiKey::new("sk-invalid-key-1234".to_owned()),
+        &request("gemini-3.8-flash", vec![user("Hello")]),
+    )
+    .await;
+    assert_eq!(outcome, Err(ProviderError::KeyRejected));
+    assert_eq!(
+        refused.requests().len(),
+        1,
+        "a refused key is not sent again"
+    );
+
+    // Any other 400 is a refused request, not a refused key.
+    let other = start().await;
+    other.script([Reply::Status {
+        status: 400,
+        message: "Invalid JSON payload received.".to_owned(),
+        retry_after: None,
+    }]);
+    let outcome = drain(
+        &quick(),
+        ModelProvider::Gemini,
+        &other.base_url(),
+        &key(),
+        &request("gemini-3.8-flash", vec![user("Hello")]),
+    )
+    .await;
+    assert_eq!(outcome, Err(ProviderError::Refused { status: 400 }));
+}
+
+#[tokio::test]
+async fn a_gemini_stream_cut_in_the_middle_is_an_error_and_no_answer_is_complete() {
+    let standin = start().await;
+    standin.script([Reply::Cut {
+        turn: Turn::text("This answer is never finished."),
+        after: 6,
+    }]);
+    let mut stream = quick()
+        .stream(
+            Endpoint {
+                provider: ModelProvider::Gemini,
+                base: &standin.base_url(),
+                key: &key(),
+            },
+            &request("gemini-3.8-flash", vec![user("Hello")]),
+        )
+        .await
+        .expect("the answer starts");
+
+    let mut seen = Vec::new();
+    let error = loop {
+        match stream.next_event().await {
+            Ok(Some(event)) => seen.push(event),
+            Ok(None) => panic!("the stream ended without an error: {seen:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error, ProviderError::Interrupted);
+    assert!(
+        !seen.iter().any(|event| matches!(event, Event::Complete(_))),
+        "a cut answer is never complete"
+    );
+    assert!(
+        seen.iter().any(|event| matches!(event, Event::Text { .. })),
+        "the pieces before the cut were read: {seen:?}"
     );
 }

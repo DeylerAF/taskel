@@ -1,7 +1,8 @@
 //! The Messages client of the ticket assistant (milestone M6-A; decisions in `docs/milestones/M6-assistant.md`, "Providers"). It
 //! builds the request of each profile, sends it and reads the streamed answer. It takes a connection, a model and a request, and
 //! returns the answer: it knows nothing about tickets, sessions or permissions. It logs no key, no message body and no text of a
-//! provider: a retry is logged with the kind of failure only.
+//! provider: a retry is logged with the kind of failure only. The Gemini profile speaks Chat Completions: its body and its stream are
+//! translated by `assistant::chat`, behind the same [`Request`], [`MessageStream`] and events, so its callers do not tell them apart.
 
 use std::collections::VecDeque;
 
@@ -14,9 +15,10 @@ use tracing::{debug, warn};
 
 use crate::{
     assistant::{
+        chat::{self, ChatAccumulator},
         providers::{
             ANSWER_TIMEOUT, ANTHROPIC_FALLBACKS_BETA, ANTHROPIC_VERSION, MAX_ERROR_BYTES,
-            ProviderClient, ProviderError, STREAM_IDLE_TIMEOUT, messages_path,
+            ProviderClient, ProviderError, STREAM_IDLE_TIMEOUT, is_key_error, messages_path,
         },
         sse::SseParser,
         stream::{Accumulator, Event},
@@ -87,8 +89,12 @@ pub const fn effort_name(effort: Effort) -> &'static str {
 /// string, and each tool with `strict`. It sends no cache mark (its caching needs none, its documentation says), no
 /// `eager_input_streaming` (its documentation does not list it) and no `fallbacks`. The Anthropic profile adds a cache mark on the
 /// system prompt, `eager_input_streaming` on every tool, and `fallbacks` for the models that accept it. Both send `stream`,
-/// `tool_choice` set to `auto` and `output_config.effort`; neither configures thinking, so the provider's own default applies.
+/// `tool_choice` set to `auto` and `output_config.effort`; neither configures thinking, so the provider's own default applies. The
+/// Gemini profile's body is the Chat Completions one of [`chat::body`].
 pub fn body(provider: ModelProvider, request: &Request) -> Result<Value, ProviderError> {
+    if provider == ModelProvider::Gemini {
+        return chat::body(request);
+    }
     if !request.effort.accepted_by(provider) {
         return Err(ProviderError::Unsupported);
     }
@@ -140,8 +146,8 @@ fn tool_body(tool: &ToolSpec, eager: bool) -> Value {
     entry
 }
 
-/// The headers of a Messages request. The Meta profile sends the key as a bearer. The Anthropic profile sends it as `x-api-key`
-/// with the version, and the beta value of `fallbacks` when the body carries it. Both send the JSON content type.
+/// The headers of a Messages request. The Meta and Gemini profiles send the key as a bearer. The Anthropic profile sends it as
+/// `x-api-key` with the version, and the beta value of `fallbacks` when the body carries it. All send the JSON content type.
 pub fn message_headers(
     provider: ModelProvider,
     key: &ApiKey,
@@ -150,7 +156,7 @@ pub fn message_headers(
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     match provider {
-        ModelProvider::Meta => {
+        ModelProvider::Meta | ModelProvider::Gemini => {
             let mut value = HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
                 .map_err(|_| ProviderError::KeyRejected)?;
             // The header that carries the key is sensitive, so HTTP stacks keep it out of their output (M5-0S, item 5).
@@ -177,7 +183,8 @@ pub fn message_headers(
     Ok(headers)
 }
 
-/// The address of the Messages endpoint of `provider` at `base`, or `None` when that is not a URL.
+/// The address of the endpoint that answers a turn of `provider` at `base` (Messages, or Chat Completions for Gemini), or `None`
+/// when that is not a URL.
 pub fn messages_url(provider: ModelProvider, base: &str) -> Option<Url> {
     Url::parse(&format!("{base}{}", messages_path(provider))).ok()
 }
@@ -231,8 +238,8 @@ enum Attempt {
 impl ProviderClient {
     /// Sends `request` to `endpoint` and opens its streamed answer. Before the answer starts, a 429, a 5xx and a request that gets no
     /// answer in time are retried after each pause of the client, so at most three requests go out. The Anthropic profile retries
-    /// the binding error once, without the thinking blocks of the history. A key the provider refuses, a model it does not know and
-    /// any other refused request are not retried.
+    /// the binding error once, without the thinking blocks of the history. A key the provider refuses (for Gemini also a 400 that
+    /// names the key, `providers::is_key_error`), a model it does not know and any other refused request are not retried.
     pub async fn stream(
         &self,
         endpoint: Endpoint<'_>,
@@ -246,8 +253,10 @@ impl ProviderClient {
         let mut tries = 1_u32;
         let mut stripped = false;
         loop {
-            match self.attempt(&url, &headers, &body).await {
-                Attempt::Open(answer) => return Ok(MessageStream::new(answer)),
+            match self.attempt(endpoint.provider, &url, &headers, &body).await {
+                Attempt::Open(answer) => {
+                    return Ok(MessageStream::new(answer, endpoint.provider));
+                }
                 Attempt::Retry(error) => match pauses.next() {
                     Some(pause) => {
                         warn!(
@@ -276,7 +285,13 @@ impl ProviderClient {
     }
 
     /// One request: its answer, or the kind of failure it had.
-    async fn attempt(&self, url: &Url, headers: &HeaderMap, body: &Value) -> Attempt {
+    async fn attempt(
+        &self,
+        provider: ModelProvider,
+        url: &Url,
+        headers: &HeaderMap,
+        body: &Value,
+    ) -> Attempt {
         let Ok(bytes) = serde_json::to_vec(body) else {
             return Attempt::Fail(ProviderError::Protocol);
         };
@@ -299,6 +314,8 @@ impl ProviderClient {
                     .unwrap_or(Value::Null);
                 if is_binding_error(&error) {
                     Attempt::Binding
+                } else if provider == ModelProvider::Gemini && is_key_error(&error) {
+                    Attempt::Fail(ProviderError::KeyRejected)
                 } else {
                     Attempt::Fail(ProviderError::Refused { status: 400 })
                 }
@@ -324,22 +341,64 @@ async fn error_body(mut answer: reqwest::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
+/// What reads the events of a stream: the Messages accumulator, or the Chat Completions one of the Gemini profile. Both answer the
+/// same [`Event`]s.
+enum Decoder {
+    Messages(Accumulator),
+    Chat(ChatAccumulator),
+}
+
+impl Decoder {
+    fn of(provider: ModelProvider) -> Self {
+        match provider {
+            ModelProvider::Meta | ModelProvider::Anthropic => {
+                Self::Messages(Accumulator::default())
+            }
+            ModelProvider::Gemini => Self::Chat(ChatAccumulator::default()),
+        }
+    }
+
+    fn feed(&mut self, data: &str) -> Result<Vec<Event>, ProviderError> {
+        match self {
+            Self::Messages(accumulator) => accumulator.feed(data),
+            Self::Chat(accumulator) => accumulator.feed(data),
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        match self {
+            Self::Messages(accumulator) => accumulator.is_done(),
+            Self::Chat(accumulator) => accumulator.is_done(),
+        }
+    }
+
+    /// The events that the end of the connection completes. A Messages answer is complete only at `message_stop`; a Chat Completions
+    /// answer that gave its finish reason and its token counts is complete without `[DONE]`.
+    fn end(&mut self) -> Result<Vec<Event>, ProviderError> {
+        match self {
+            Self::Messages(accumulator) if accumulator.is_done() => Ok(Vec::new()),
+            Self::Messages(_) => Err(ProviderError::Interrupted),
+            Self::Chat(accumulator) => accumulator.end(),
+        }
+    }
+}
+
 /// The streamed answer of one request. [`MessageStream::next_event`] gives its events in order and ends with [`Event::Complete`].
 /// An answer that stops early, or that breaks the format, ends with an error, and then nothing is complete.
 pub struct MessageStream {
     answer: reqwest::Response,
     parser: SseParser,
-    accumulator: Accumulator,
+    decoder: Decoder,
     queue: VecDeque<Result<Event, ProviderError>>,
     finished: bool,
 }
 
 impl MessageStream {
-    fn new(answer: reqwest::Response) -> Self {
+    fn new(answer: reqwest::Response, provider: ModelProvider) -> Self {
         Self {
             answer,
             parser: SseParser::default(),
-            accumulator: Accumulator::default(),
+            decoder: Decoder::of(provider),
             queue: VecDeque::new(),
             finished: false,
         }
@@ -358,8 +417,9 @@ impl MessageStream {
                 Ok(Ok(Some(bytes))) => self.read(&bytes),
                 Ok(Ok(None)) => {
                     self.finished = true;
-                    if !self.accumulator.is_done() {
-                        self.queue.push_back(Err(ProviderError::Interrupted));
+                    match self.decoder.end() {
+                        Ok(events) => self.queue.extend(events.into_iter().map(Ok)),
+                        Err(error) => self.queue.push_back(Err(error)),
                     }
                 }
                 Ok(Err(_)) | Err(_) => {
@@ -381,7 +441,7 @@ impl MessageStream {
             }
         };
         for event in events {
-            match self.accumulator.feed(&event.data) {
+            match self.decoder.feed(&event.data) {
                 Ok(decoded) => self.queue.extend(decoded.into_iter().map(Ok)),
                 Err(error) => {
                     self.finished = true;
@@ -389,7 +449,7 @@ impl MessageStream {
                     return;
                 }
             }
-            if self.accumulator.is_done() {
+            if self.decoder.is_done() {
                 self.finished = true;
                 return;
             }
@@ -607,6 +667,45 @@ mod tests {
                 .expect("a URL")
                 .as_str(),
             "http://127.0.0.1:9000/v1/messages"
+        );
+    }
+
+    #[test]
+    fn the_gemini_profile_sends_the_chat_completions_body_with_the_bearer_to_its_own_path() {
+        let key = ApiKey::new("sk-test-gemini-1234".to_owned());
+        let sent = body(
+            ModelProvider::Gemini,
+            &request("gemini-3.8-flash", Effort::High),
+        )
+        .expect("the body");
+        assert_eq!(sent["reasoning_effort"], json!("high"));
+        assert_eq!(sent["messages"][0]["role"], json!("system"));
+        assert!(sent.get("output_config").is_none());
+        assert!(sent.get("system").is_none());
+
+        let headers = message_headers(ModelProvider::Gemini, &key, &sent).expect("headers");
+        let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["authorization", "content-type"]);
+        assert_eq!(
+            headers.get(AUTHORIZATION).expect("bearer"),
+            "Bearer sk-test-gemini-1234"
+        );
+        assert!(headers.get(AUTHORIZATION).expect("bearer").is_sensitive());
+
+        assert_eq!(
+            messages_url(ModelProvider::Gemini, ModelProvider::Gemini.fixed_base())
+                .expect("a URL")
+                .as_str(),
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            body(
+                ModelProvider::Gemini,
+                &request("gemini-3.8-flash", Effort::Xhigh)
+            ),
+            Err(ProviderError::Unsupported),
+            "Gemini takes low, medium and high only"
         );
     }
 
