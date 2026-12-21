@@ -17,6 +17,7 @@ pub mod secrets;
 pub mod seed;
 pub mod state;
 pub mod web_csp;
+pub mod webhooks;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -248,6 +249,14 @@ pub async fn serve(mut config: Config) -> Result<(), StartupError> {
         oauth::clients::ClientRegistry::new(Arc::new(oauth::fetch::PublicFetcher::new()))
             .with_known(known_clients),
     );
+    let sender = match webhooks::Sender::new() {
+        Ok(sender) => sender,
+        Err(err) => {
+            oauth_pool.close().await;
+            pool.close().await;
+            return Err(err.into());
+        }
+    };
     let listener = match tokio::net::TcpListener::bind(bind).await {
         Ok(listener) => listener,
         Err(err) => {
@@ -257,6 +266,9 @@ pub async fn serve(mut config: Config) -> Result<(), StartupError> {
         }
     };
     tracing::info!(%bind, "taskel-server listening");
+    // Sends the webhook deliveries while the server serves. Stopped in the middle of an attempt, it leaves the delivery pending, and
+    // the next start sends it again (docs/webhooks.md).
+    let deliveries = tokio::spawn(webhooks::run(state.clone(), sender));
     // The peer address of each connection is kept for the OAuth limits, which count a source (milestone M5, review finding 1).
     let served = axum::serve(
         listener,
@@ -264,6 +276,7 @@ pub async fn serve(mut config: Config) -> Result<(), StartupError> {
     )
     .with_graceful_shutdown(shutdown_signal())
     .await;
+    deliveries.abort();
     oauth_pool.close().await;
     pool.close().await;
     served.map_err(StartupError::from)

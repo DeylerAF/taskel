@@ -36,6 +36,7 @@ export const ACTIVITY_ENTITY_TYPES = [
   'ticket',
   'model_connection',
   'assistant',
+  'webhook',
 ] as const;
 
 /** A project key as the server accepts it: 2 to 10 characters, a letter first, then letters and digits. */

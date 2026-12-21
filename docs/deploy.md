@@ -55,6 +55,7 @@ secrets out of files that are copied anywhere. Empty values count as unset.
 | `TASKEL_CORS_ORIGINS` | no | Browser origins allowed by CORS. The default includes the origins of the desktop app. Credentials are never allowed. |
 | `TASKEL_OAUTH_CLIENTS_FILE` | no | JSON file of OAuth clients that the operator pins. Read once at start; a broken file stops the start. |
 | `TASKEL_ASSISTANT_CUSTOM_ORIGINS` | no | Keep it empty: then no model connection can carry an address of its own. |
+| `TASKEL_WEBHOOK_PRIVATE_ORIGINS` | no | Origins on a private network that webhooks may call, such as `http://10.0.0.5:8080`. Keep it empty unless one is there. |
 | `TASKEL_ASSISTANT_MAX_TOKENS`, `TASKEL_ASSISTANT_MESSAGES_PER_HOUR`, `TASKEL_ASSISTANT_MAX_TURNS`, `TASKEL_ASSISTANT_MAX_TOOL_ITERATIONS` | no | Limits of the assistant, with the defaults of SPEC section 2. |
 | `TASKEL_ASSISTANT_DAILY_TOKEN_BUDGET`, `TASKEL_ASSISTANT_SESSION_TOKENS`, `TASKEL_ASSISTANT_USER_DAILY_TOKENS` | no | Token budgets of the assistant. `TASKEL_ASSISTANT_DAILY_TOKEN_BUDGET=0` turns the assistant off. |
 | `TASKEL_ADMIN_PASSWORD` | only for `create-admin` | Password of the first administrator. Unset, the command asks for it on the terminal. |

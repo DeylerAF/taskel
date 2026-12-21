@@ -49,4 +49,5 @@ mod time;
 mod tokens;
 mod users;
 mod web_csp;
+mod webhooks;
 mod work_permissions;

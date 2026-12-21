@@ -282,4 +282,7 @@ pub enum StartupError {
     /// The operator's file of pinned OAuth clients cannot be used, so the server does not start (milestone M5-A).
     #[error(transparent)]
     KnownClients(#[from] crate::oauth::clients::KnownClientsError),
+    /// The HTTP client of the webhook deliveries cannot be built: the TLS backend does not start.
+    #[error("the HTTP client of the webhooks cannot be built: {0}")]
+    WebhookClient(#[from] reqwest::Error),
 }
