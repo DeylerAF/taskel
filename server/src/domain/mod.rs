@@ -2,6 +2,7 @@
 //! DTOs that the frontend needs live next to the code that produces them and derive `ts_rs::TS`.
 
 pub mod activity;
+pub mod agents;
 pub mod api_tokens;
 pub mod assistant;
 pub mod assistant_draft;

@@ -41,6 +41,8 @@ export function UsersPanel() {
     kind: values.kind === 'all' ? undefined : values.kind,
     client_id: values.clientId === 'all' ? undefined : values.clientId,
     active: activeParam(values.status),
+    // Agents are managed in the administration (docs/agents.md), not here.
+    agent: false,
     limit: 200,
   });
   const clients = useClients({ limit: 200 });

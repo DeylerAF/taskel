@@ -19,6 +19,8 @@ export type UserFilters = {
   client_id?: string;
   active?: boolean;
   q?: string;
+  /** `false` for people only, `true` for agents only. */
+  agent?: boolean;
   limit?: number;
   offset?: number;
 };

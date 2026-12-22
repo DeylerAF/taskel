@@ -210,7 +210,7 @@ function TicketFields({ ticket }: { ticket: TicketDetailDto }) {
             )}
             {personChoices.map((item) => (
               <SelectItem key={item.id} value={item.id}>
-                {item.name}
+                {item.agent ? `${item.name} · ${t('agents.badge')}` : item.name}
               </SelectItem>
             ))}
           </SelectContent>

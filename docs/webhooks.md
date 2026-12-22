@@ -33,7 +33,7 @@ One `POST` with a JSON body for each change:
   with its own token, and gets what that token may see.
 - Internal notes and drafts are not reported.
 - A webhook marked "An AI reads these changes" gets nothing of a ticket whose client has no AI consent.
-- A webhook may name the staff account that the application uses. What that account does is not sent back, so two applications do not
+- A webhook may name the staff account that the application uses, such as an agent (`docs/agents.md`). What that account does is not sent back, so two applications do not
   answer each other for ever.
 
 ## Checking a delivery

@@ -6,4 +6,8 @@ import type { MessageVisibility } from "./MessageVisibility";
 /**
  * A message as staff see it: any visibility and state. `sent_by_name` is the person who sent it, which is empty for a draft.
  */
-export type TicketMessageDto = { id: string, visibility: MessageVisibility, state: MessageState, drafted_via: DraftedVia | null, author_id: string | null, author_name: string | null, author_is_staff: boolean, sent_by_name: string | null, sent_at: string | null, body: string, created_at: string, updated_at: string, };
+export type TicketMessageDto = { id: string, visibility: MessageVisibility, state: MessageState, drafted_via: DraftedVia | null, author_id: string | null, author_name: string | null, author_is_staff: boolean, 
+/**
+ * The author is an agent (docs/agents.md), which people see named as one.
+ */
+author_is_agent: boolean, sent_by_name: string | null, sent_at: string | null, body: string, created_at: string, updated_at: string, };

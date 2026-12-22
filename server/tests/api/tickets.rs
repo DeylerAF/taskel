@@ -215,8 +215,14 @@ const CLIENT_LIST_FIELDS: [&str; 13] = [
 ];
 
 /// The field names of a public message as a client sees it.
-const CLIENT_MESSAGE_FIELDS: [&str; 5] =
-    ["author_is_staff", "author_name", "body", "id", "sent_at"];
+const CLIENT_MESSAGE_FIELDS: [&str; 6] = [
+    "author_is_agent",
+    "author_is_staff",
+    "author_name",
+    "body",
+    "id",
+    "sent_at",
+];
 
 /// The field names of an attachment as a client sees it.
 const CLIENT_ATTACHMENT_FIELDS: [&str; 6] = [
@@ -229,8 +235,9 @@ const CLIENT_ATTACHMENT_FIELDS: [&str; 6] = [
 ];
 
 /// The field names of a message as staff see it.
-const STAFF_MESSAGE_FIELDS: [&str; 12] = [
+const STAFF_MESSAGE_FIELDS: [&str; 13] = [
     "author_id",
+    "author_is_agent",
     "author_is_staff",
     "author_name",
     "body",
@@ -1147,7 +1154,7 @@ async fn a_draft_is_staff_only_until_it_is_sent_and_then_the_client_reads_it_as_
     pool: PgPool,
 ) {
     let w = World::new(pool.clone()).await;
-    // The draft is sent with the personal token, an AI-facing call, so Acme gives its AI consent (security review).
+    // Acme gives its AI consent, so the refusal of the personal token below is the rule of agents, not the consent's.
     tickets::set_ai_consent(&pool, w.acme, true).await;
     let ticket = tickets::create(&w.app, &w.acme_admin, tickets::bug("Draft timing")).await;
     let key = tickets::key(&ticket);
@@ -1194,11 +1201,21 @@ async fn a_draft_is_staff_only_until_it_is_sent_and_then_the_client_reads_it_as_
         "a draft does not mark the ticket unread for the client"
     );
     let draft_id = draft["id"].as_str().expect("an id").to_owned();
-    let sent = expect(
+    // A token sends a draft only when its account is the agent that holds the ticket (docs/agents.md): a person sends it.
+    expect(
         &w,
         "POST",
         &format!("{thread}/{draft_id}/send"),
         Some(&w.personal),
+        None,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let sent = expect(
+        &w,
+        "POST",
+        &format!("{thread}/{draft_id}/send"),
+        Some(&w.member),
         None,
         StatusCode::OK,
     )

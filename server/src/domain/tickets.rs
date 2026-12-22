@@ -18,6 +18,7 @@ use crate::{
     actor::{Actor, Credential},
     domain::{
         activity::{self, Changes, Entry, logged_text},
+        agents::{self, AgentAutonomy},
         assistant_session,
         attachments::{self, AttachmentDto, ClientAttachmentDto},
         clients,
@@ -1500,6 +1501,31 @@ pub async fn create(
     Ok(answer)
 }
 
+/// The assignment an agent may make (docs/agents.md). It hands a ticket it holds to anyone, or back to nobody. It takes a ticket
+/// that nobody holds only when its autonomy is `all`. It never takes a ticket that someone else holds, and never gives one it does
+/// not hold.
+pub fn agent_may_assign(
+    autonomy: AgentAutonomy,
+    agent: Uuid,
+    from: Option<Uuid>,
+    to: Option<Uuid>,
+) -> Result<(), AppError> {
+    if from == Some(agent) {
+        return Ok(());
+    }
+    match (from, to) {
+        (None, Some(taker)) if taker == agent && autonomy == AgentAutonomy::All => Ok(()),
+        (None, Some(taker)) if taker == agent => Err(AppError::field(
+            "assignee_id",
+            "This agent works only the tickets a person assigns to it.",
+        )),
+        _ => Err(AppError::field(
+            "assignee_id",
+            "An agent changes the assignee only of a ticket it holds, or takes one that nobody holds.",
+        )),
+    }
+}
+
 /// Edits a ticket. Staff change any field of `UpdateTicket`; a client user may only close the ticket.
 ///
 /// The order is: the ticket is visible (`not_found`), a client user names only `status: closed` (`forbidden`), the values
@@ -1580,6 +1606,11 @@ pub async fn update(
             Some(*user)
         }
     };
+    if assignee_id != current.assignee_id
+        && let Some(autonomy) = agents::autonomy_of(&mut tx, actor.user_id).await?
+    {
+        agent_may_assign(autonomy, actor.user_id, current.assignee_id, assignee_id)?;
+    }
 
     let status = input.status.unwrap_or(current.status);
     let stamps = stamps_after(

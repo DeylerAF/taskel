@@ -297,6 +297,9 @@ function ClientThread({
                 {message.author_is_staff ? (
                   <Badge variant="outline">{t('portal.staffBadge')}</Badge>
                 ) : null}
+                {message.author_is_agent ? (
+                  <Badge variant="outline">{t('portal.agentBadge')}</Badge>
+                ) : null}
                 <span>{formatDateTime(message.sent_at, locale, viewer.timezone)}</span>
               </div>
               <MarkdownText text={message.body} />

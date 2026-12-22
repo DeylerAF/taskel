@@ -4,6 +4,10 @@ Client users report bugs and ask for improvements; staff triage, answer, keep in
 tasks; Claude can read and work tickets through the MCP without ever publishing to a client on its own. Follows
 `docs/SPEC.md` and the M3 decisions in `ROADMAP.md`.
 
+> **Changed later (`docs/agents.md`).** An agent account publishes to a client, at once, on a ticket assigned to it. Every other
+> token, MCP included, still writes a public reply only as a draft, and now REST with a personal token too: asking it to send at
+> once is `validation`, and sending a draft is `forbidden`.
+
 Done means: `scripts/gate.sh all`, `e2e` and `mcp` are green; a client of Acme creates a ticket with a screenshot,
 staff answer it, and a Globex user cannot see any of it through the app, the API or a direct URL.
 
@@ -152,7 +156,7 @@ messages, an internal note, a draft and an attachment.
 | `get_ticket` | read | One ticket with its thread (public, internal, drafts), attachments metadata and linked tasks |
 | `update_ticket` | write, idempotent | Status, priority, kind, project, assignee. **Not** title, description or any client-visible free text |
 | `add_ticket_note` | write | Internal note |
-| `reply_to_ticket` | write | Creates a public **draft** (`drafted_via = mcp`); the result says a staff member must send it from the app |
+| `reply_to_ticket` | write | Creates a public **draft** (`drafted_via = mcp`); the result says a staff member must send it from the app. Changed later: the agent that holds the ticket publishes at once (`docs/agents.md`) |
 | `create_task_from_ticket` | write | Linked task in a project |
 
 - There is no tool to create a ticket, to send a draft, or to upload or read attachment bytes.

@@ -170,15 +170,15 @@ pub async fn list(db: &PgPool, actor: &Actor, page: Page) -> Result<ApiTokenList
 }
 
 /// Who asks for a token, as its activity row records it. A signed-in person asks as itself; the operator has no actor.
-struct Asker<'a> {
-    actor_id: Option<Uuid>,
-    via: Via,
-    client_label: Option<&'a str>,
+pub(crate) struct Asker<'a> {
+    pub(crate) actor_id: Option<Uuid>,
+    pub(crate) via: Via,
+    pub(crate) client_label: Option<&'a str>,
 }
 
 /// Writes a personal token of `user_id` and its `token.created` row on `conn`, and returns the token once. The caller
 /// chooses the transaction. The name and the length of the token are checked here.
-async fn issue(
+pub(crate) async fn issue(
     conn: &mut PgConnection,
     user_id: Uuid,
     input: CreateToken,

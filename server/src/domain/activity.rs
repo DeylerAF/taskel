@@ -231,7 +231,7 @@ pub async fn list(
            AND ($7::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $7)) \
            AND NOT ($6::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
                 JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
-           AND NOT ($8::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook'))",
+           AND NOT ($8::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook', 'agent'))",
     )
     .bind(filter.entity_type.as_deref())
     .bind(filter.entity_id)
@@ -257,7 +257,7 @@ pub async fn list(
            AND ($9::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $9)) \
            AND NOT ($8::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
                 JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
-           AND NOT ($10::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook')) \
+           AND NOT ($10::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook', 'agent')) \
          ORDER BY a.at DESC, a.id DESC \
          LIMIT $6 OFFSET $7",
     )

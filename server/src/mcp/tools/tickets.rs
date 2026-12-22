@@ -20,7 +20,9 @@ use crate::{
     domain::{
         common::Clearable,
         tasks::AssigneeFilter,
-        ticket_messages::{self, CreateTicketMessage, MessageVisibility, TicketMessageDto},
+        ticket_messages::{
+            self, CreateTicketMessage, MessageState, MessageVisibility, TicketMessageDto,
+        },
         tickets::{
             self, CreateTicketTask, TicketDetailDto, TicketDto, TicketFilter, TicketKind,
             TicketPriority, TicketSort, TicketStatus, UpdateTicket,
@@ -180,7 +182,9 @@ impl TaskelMcp {
     #[tool(
         description = "Changes a ticket's status, priority, kind, project or assignee; only the fields that are sent change. The \
                        title and the text that clients wrote cannot be changed here, and a call that names one is refused. A \
-                       cleared project is named by clear_project, an unassigned ticket by assignee none.",
+                       cleared project is named by clear_project, an unassigned ticket by assignee none. An agent takes a ticket \
+                       that nobody holds with assignee me, if its autonomy lets it, and hands a ticket it holds to a person or \
+                       back to nobody; it never takes a ticket that someone else holds.",
         annotations(
             title = "Update ticket",
             read_only_hint = false,
@@ -228,10 +232,11 @@ impl TaskelMcp {
     }
 
     #[tool(
-        description = "Drafts a public reply to a ticket. The draft is not sent: a staff member reads and sends it from the app, and \
-                       clients see it only after that. The answer says so.",
+        description = "Writes a public reply to a ticket. If your account is an agent and the ticket is assigned to you, the reply \
+                       is published and the client sees it at once. Otherwise it is a draft: a staff member reads and sends it from \
+                       the app, and clients see it only after that. The answer says which.",
         annotations(
-            title = "Draft ticket reply",
+            title = "Reply to ticket",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = false,
@@ -386,18 +391,24 @@ async fn reply_answer(
     caller: &Actor,
     args: ReplyToTicketArgs,
 ) -> Result<Value, AppError> {
-    // Always a public draft: this tool has no way to send the reply, and a staff member sends it from the app.
+    // The domain decides: the agent that holds the ticket publishes at once, and any other caller writes a draft that a staff
+    // member sends from the app (docs/agents.md). The tool has no field that asks for either.
     let input = CreateTicketMessage {
         body: args.body,
         visibility: Some(MessageVisibility::Public),
-        draft: Some(true),
+        draft: None,
     };
     let message = ticket_messages::add(db, caller, &args.key, input, Utc::now())
         .await?
         .into_staff()?;
     let mut answer = message_value(&message)?;
-    answer["next_step"] =
-        json!("A staff member must send this draft from the app. Clients see it only after that.");
+    answer["next_step"] = if message.state == MessageState::Draft {
+        json!("A staff member must send this draft from the app. Clients see it only after that.")
+    } else {
+        json!(
+            "Published: the client sees this reply now, because you are the agent that holds this ticket."
+        )
+    };
     Ok(answer)
 }
 
