@@ -60,6 +60,7 @@ export const ENTITY_TYPE_LABEL_KEYS: Record<string, MessageKey | undefined> = {
   ticket: 'activity.entity.ticket',
   model_connection: 'activity.entity.modelConnection',
   assistant: 'activity.entity.assistant',
+  webhook: 'activity.entity.webhook',
 };
 
 /** The action of an activity row, as a sentence. An action this list does not know is shown as its code. */
@@ -99,6 +100,10 @@ export const ACTIVITY_ACTION_LABEL_KEYS: Partial<Record<string, MessageKey>> = {
   'model_connection.removed': 'activity.action.modelConnection.removed',
   'model_connection.tested': 'activity.action.modelConnection.tested',
   'assistant.updated': 'activity.action.assistant.updated',
+  'webhook.created': 'activity.action.webhook.created',
+  'webhook.updated': 'activity.action.webhook.updated',
+  'webhook.removed': 'activity.action.webhook.removed',
+  'webhook.delivery_resent': 'activity.action.webhook.deliveryResent',
 };
 
 export const LANGUAGE_LABEL_KEYS: Record<Locale, MessageKey> = {

@@ -209,7 +209,8 @@ run_e2e() {
 
   # The server alone may give its model connections a custom address: the stand-in's origin is the only one it lists (M6-C, and
   # the M6 security review: the list is the only switch of custom addresses).
-  SERVER_ENV=("${E2E_ENV[@]}" "TASKEL_ASSISTANT_CUSTOM_ORIGINS=$standin_url")
+  # A webhook may call the stand-in too, which answers 404 to it (docs/webhooks.md).
+  SERVER_ENV=("${E2E_ENV[@]}" "TASKEL_ASSISTANT_CUSTOM_ORIGINS=$standin_url" "TASKEL_WEBHOOK_PRIVATE_ORIGINS=$standin_url")
   echo "e2e: starting the server on $base_url"
   env "${SERVER_ENV[@]}" "$SERVER_BIN" serve >"$OUT/server.log" 2>&1 &
   SERVER_PID=$!

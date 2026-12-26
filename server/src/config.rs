@@ -60,6 +60,9 @@ pub struct Config {
     pub secret_key: Option<SecretKey>,
     /// The operator's limits of the ticket assistant (milestone M6-S, operator configuration).
     pub assistant: AssistantLimits,
+    /// The origins inside a private network, or without TLS, that a webhook may call (`TASKEL_WEBHOOK_PRIVATE_ORIGINS`, a
+    /// comma-separated list). Empty by default: a webhook calls only public `https` addresses.
+    pub webhook_private_origins: Vec<String>,
     /// Password of the development accounts that `seed` creates (`TASKEL_SEED_PASSWORD`). Unset, `seed` refuses to run.
     pub seed_password: Option<String>,
     /// Password of the administrator that `create-admin` creates (`TASKEL_ADMIN_PASSWORD`). Unset, the command reads the
@@ -222,11 +225,39 @@ impl Config {
             oauth_clients_file: get("TASKEL_OAUTH_CLIENTS_FILE").map(PathBuf::from),
             secret_key,
             assistant,
+            webhook_private_origins: webhook_private_origins(&get)?,
             seed_password: secret("TASKEL_SEED_PASSWORD"),
             admin_password: secret("TASKEL_ADMIN_PASSWORD"),
             demo_password: secret("TASKEL_DEMO_PASSWORD"),
         })
     }
+}
+
+/// Reads `TASKEL_WEBHOOK_PRIVATE_ORIGINS`: `http` or `https` origins, with no path, query, fragment or credentials.
+fn webhook_private_origins<G>(get: &G) -> Result<Vec<String>, ConfigError>
+where
+    G: Fn(&str) -> Option<String>,
+{
+    get("TASKEL_WEBHOOK_PRIVATE_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(|raw| {
+            reqwest::Url::parse(raw)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .filter(|url| url.username().is_empty() && url.password().is_none())
+                .filter(|url| {
+                    url.path() == "/" && url.query().is_none() && url.fragment().is_none()
+                })
+                .map(|url| url.origin().ascii_serialization())
+                .ok_or_else(|| ConfigError {
+                    name: "TASKEL_WEBHOOK_PRIVATE_ORIGINS",
+                    reason: format!("use origins such as http://10.0.0.5:8080, not {raw:?}"),
+                })
+        })
+        .collect()
 }
 
 /// Reads the assistant's operator limits. Each one has a range; a value outside it, or one that is not a whole number, is an

@@ -10,6 +10,7 @@ import { type MessageKey, useT } from '@/lib/i18n/i18n-provider';
 /** The sections of the administration area. A section is one entry here and one page of its own. */
 const SECTIONS: readonly { href: string; label: MessageKey }[] = [
   { href: '/settings/administration/ai-models/', label: 'administration.aiModels' },
+  { href: '/settings/administration/webhooks/', label: 'administration.webhooks' },
 ];
 
 /**

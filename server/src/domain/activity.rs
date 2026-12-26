@@ -17,6 +17,7 @@ use crate::{
         tasks::{self, TaskKey},
         tickets,
         validation::{no_control_characters, without_control_characters},
+        webhooks,
     },
     error::AppError,
 };
@@ -78,7 +79,8 @@ pub struct Entry<'a> {
     pub data: serde_json::Value,
 }
 
-/// Writes `entry` at `at` on `conn`, which is normally the transaction of the change being recorded.
+/// Writes `entry` at `at` on `conn`, which is normally the transaction of the change being recorded, and the deliveries of the
+/// webhooks that report it (`webhooks::queue`), so that both commit with the change or not at all.
 pub async fn record(
     conn: &mut PgConnection,
     entry: Entry<'_>,
@@ -96,10 +98,10 @@ pub async fn record(
     .bind(entry.entity_type)
     .bind(entry.entity_id)
     .bind(entry.action)
-    .bind(entry.data)
-    .execute(conn)
+    .bind(&entry.data)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    webhooks::queue(conn, &entry, at).await
 }
 
 /// Filters of the activity list. Every field is optional and they combine with AND.
@@ -213,7 +215,7 @@ pub async fn list(
     // A personal token is an AI-facing caller: the rows of tickets without the client's AI consent are left out for it
     // (`$6` in the count, `$8` in the rows; milestone M3-C, security review).
     let ai_facing = tickets::ai_facing(actor);
-    // The rows of the assistant's settings and of its connections belong to the administration panel: an administrator's session
+    // The rows of the assistant's settings, of its connections and of the webhooks belong to the administration panel: an administrator's session
     // reads them, and nothing else does, a personal token included (milestone M6-S, "Activity of the settings"; milestone M6,
     // security review).
     let settings_hidden = actor.require_admin_session().is_err();
@@ -229,7 +231,7 @@ pub async fn list(
            AND ($7::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $7)) \
            AND NOT ($6::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
                 JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
-           AND NOT ($8::bool AND a.entity_type IN ('model_connection', 'assistant'))",
+           AND NOT ($8::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook'))",
     )
     .bind(filter.entity_type.as_deref())
     .bind(filter.entity_id)
@@ -255,7 +257,7 @@ pub async fn list(
            AND ($9::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $9)) \
            AND NOT ($8::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
                 JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
-           AND NOT ($10::bool AND a.entity_type IN ('model_connection', 'assistant')) \
+           AND NOT ($10::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook')) \
          ORDER BY a.at DESC, a.id DESC \
          LIMIT $6 OFFSET $7",
     )

@@ -17,6 +17,7 @@ pub mod tasks;
 pub mod tickets;
 pub mod time;
 pub mod users;
+pub mod webhooks;
 
 use axum::{
     Router,
@@ -120,6 +121,22 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/v1/admin/assistant",
             get(assistant::read).put(assistant::replace),
+        )
+        .route(
+            "/v1/admin/webhooks",
+            get(webhooks::list).post(webhooks::create),
+        )
+        .route(
+            "/v1/admin/webhooks/{id}",
+            patch(webhooks::update).delete(webhooks::remove),
+        )
+        .route(
+            "/v1/admin/webhooks/{id}/deliveries",
+            get(webhooks::deliveries),
+        )
+        .route(
+            "/v1/admin/webhooks/{id}/deliveries/{delivery}/resend",
+            post(webhooks::resend),
         )
         .route("/v1/assistant/status", get(assistant::status))
         .route("/v1/assistant/sessions", post(assistant::start))
