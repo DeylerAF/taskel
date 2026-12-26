@@ -15,6 +15,7 @@ use crate::{
     auth::passwords,
     domain::{
         activity::{self, Entry},
+        agents::AgentAutonomy,
         auth, clients,
         common::{InvitePurpose, Locale, Page, UserKind, UserRole, Via, search_pattern},
         invites, validation,
@@ -40,6 +41,8 @@ pub struct UserDto {
     pub timezone: String,
     pub is_active: bool,
     pub has_password: bool,
+    /// The autonomy of an agent (docs/agents.md); `None` for a person. People see an agent named as one.
+    pub agent: Option<AgentAutonomy>,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
@@ -110,6 +113,9 @@ pub struct UserFilter {
     pub active: Option<bool>,
     /// Free text, matched against the name and the e-mail address without regard to case.
     pub q: Option<String>,
+    /// `Some(false)` lists people only, `Some(true)` agents only (docs/agents.md), `None` both. The accounts page asks for people:
+    /// agents are managed in `/admin/agents`. A choice of an assignee lists both.
+    pub agent: Option<bool>,
 }
 
 /// A user to insert, already checked by the caller or by [`prepare`].
@@ -140,6 +146,7 @@ pub struct UserRow {
     pub locale: Locale,
     pub timezone: String,
     pub is_active: bool,
+    pub agent_autonomy: Option<AgentAutonomy>,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
@@ -199,7 +206,7 @@ pub async fn find_row(conn: &mut PgConnection, id: Uuid) -> Result<Option<UserRo
     sqlx::query_as::<_, UserRow>(
         "SELECT u.id, u.email::text AS email, u.name, u.password_hash, u.kind, u.role, u.client_id, \
                 c.name AS client_name, c.is_active AS client_active, u.locale, u.timezone, u.is_active, \
-                u.last_login_at, u.created_at \
+                u.agent_autonomy, u.last_login_at, u.created_at \
          FROM users u LEFT JOIN clients c ON c.id = u.client_id \
          WHERE u.id = $1",
     )
@@ -217,7 +224,7 @@ pub async fn find_row_by_email(
     sqlx::query_as::<_, UserRow>(
         "SELECT u.id, u.email::text AS email, u.name, u.password_hash, u.kind, u.role, u.client_id, \
                 c.name AS client_name, c.is_active AS client_active, u.locale, u.timezone, u.is_active, \
-                u.last_login_at, u.created_at \
+                u.agent_autonomy, u.last_login_at, u.created_at \
          FROM users u LEFT JOIN clients c ON c.id = u.client_id \
          WHERE u.email = $1::citext",
     )
@@ -241,6 +248,7 @@ impl From<UserRow> for UserDto {
             locale: row.locale,
             timezone: row.timezone,
             is_active: row.is_active,
+            agent: row.agent_autonomy,
             last_login_at: row.last_login_at,
             created_at: row.created_at,
         }
@@ -517,6 +525,7 @@ pub async fn team_members(
             client_id: None,
             active: Some(true),
             q,
+            agent: None,
         },
         page,
     )
@@ -538,23 +547,26 @@ pub async fn list(
          WHERE ($1::uuid IS NULL OR u.client_id = $1) \
            AND ($2::text IS NULL OR u.kind = $2) \
            AND ($3::bool IS NULL OR u.is_active = $3) \
-           AND ($4::text IS NULL OR u.name ILIKE $4 OR u.email::text ILIKE $4)",
+           AND ($4::text IS NULL OR u.name ILIKE $4 OR u.email::text ILIKE $4) \
+           AND ($5::bool IS NULL OR (u.agent_autonomy IS NOT NULL) = $5)",
     )
     .bind(client_scope)
     .bind(filter.kind)
     .bind(filter.active)
     .bind(search.as_deref())
+    .bind(filter.agent)
     .fetch_one(db)
     .await?;
     let rows = sqlx::query_as::<_, UserRow>(
         "SELECT u.id, u.email::text AS email, u.name, u.password_hash, u.kind, u.role, u.client_id, \
                 c.name AS client_name, c.is_active AS client_active, u.locale, u.timezone, u.is_active, \
-                u.last_login_at, u.created_at \
+                u.agent_autonomy, u.last_login_at, u.created_at \
          FROM users u LEFT JOIN clients c ON c.id = u.client_id \
          WHERE ($1::uuid IS NULL OR u.client_id = $1) \
            AND ($2::text IS NULL OR u.kind = $2) \
            AND ($3::bool IS NULL OR u.is_active = $3) \
            AND ($4::text IS NULL OR u.name ILIKE $4 OR u.email::text ILIKE $4) \
+           AND ($7::bool IS NULL OR (u.agent_autonomy IS NOT NULL) = $7) \
          ORDER BY u.name, u.id \
          LIMIT $5 OFFSET $6",
     )
@@ -564,6 +576,7 @@ pub async fn list(
     .bind(search.as_deref())
     .bind(page.limit)
     .bind(page.offset)
+    .bind(filter.agent)
     .fetch_all(db)
     .await?;
     Ok(UserList {
@@ -605,6 +618,10 @@ pub async fn update(
     lock_active_admins(&mut tx).await?;
     let current = find_row(&mut tx, id).await?.ok_or(AppError::NotFound)?;
     ensure_visible(actor, &current)?;
+    // An agent is changed in `/admin/agents` (docs/agents.md), so the account endpoints do not find it.
+    if current.agent_autonomy.is_some() {
+        return Err(AppError::NotFound);
+    }
     authorize_update(actor, &current, &input)?;
 
     let name = input.name.as_deref().map(validation::name).transpose()?;
@@ -793,6 +810,10 @@ pub async fn invite(
     lock_row(&mut tx, id).await?;
     let target = find_row(&mut tx, id).await?.ok_or(AppError::NotFound)?;
     ensure_visible(actor, &target)?;
+    // An agent has no password and never signs in, so it gets no link (docs/agents.md).
+    if target.agent_autonomy.is_some() {
+        return Err(AppError::NotFound);
+    }
     match (actor.kind, actor.role) {
         (UserKind::Staff, UserRole::Admin) => {}
         (UserKind::Client, UserRole::ClientAdmin)

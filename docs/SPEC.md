@@ -11,7 +11,8 @@ added when that milestone starts and says exactly what "done" means.
   export for desktop; the server serves the same export as the web portal.
 - **PostgreSQL 18** in Docker for development (`compose.yaml`, container `taskel-db`).
 - A single company runs one installation. Its clients are organisations (`clients`) inside it. Users are either
-  staff (`admin`, `member`) or client users (`client_admin`, `client_user`) tied to one client.
+  staff (`admin`, `member`) or client users (`client_admin`, `client_user`) tied to one client. An agent is a member that an AI
+  works through, with a token and no password (`docs/agents.md`).
 
 Three rules hold everything together:
 
@@ -229,6 +230,12 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
   Webhooks says (`server/src/webhooks.rs`). A new action that another application should hear about is added to `events_of`. A payload
   holds keys, ids and statuses, never text that a person wrote. The routes are for administrators with a session, the secret is sealed
   like a provider key and answered once, and the `webhook.*` activity rows are read like those of the settings below.
+- **Agents** (`docs/agents.md`, migration 0016): `users.agent_autonomy` (`all` or `delegated`) marks a member with no password that
+  acts only by its personal token. `/api/v1/admin/agents` is for administrators with a session; the token is answered once. With a
+  token, only the agent that holds a ticket publishes to its client or sends a draft (`ticket_messages::may_publish`); any other token
+  writes a public reply as a draft. An agent takes a ticket only when nobody holds it and its autonomy is `all`, and changes the
+  assignee only of a ticket it holds (`tickets::agent_may_assign`). `UserDto.agent` and a message's `author_is_agent` name it. The
+  `agent.*` activity rows are read like those of the settings below.
 - **Activity of the settings** (M6-S): `model_connection.created`, `model_connection.updated` (the fields that changed, never a value of the key), `model_connection.removed`, `model_connection.tested` (the result) and `assistant.updated` (the old and new values of the connection, model, effort and training switch). The `entity_type` is `model_connection` or `assistant`. These rows are read by an administrator's session only, in the count and the page of the activity log: a member, a client user and a personal token, an administrator's included, see none of them (M6 security review).
 - **OAuth** (M5-A, decisions in `docs/milestones/M5-oauth.md`): the authorization server lives under `/oauth` and `/.well-known`,
   outside `/api`. Its three metadata documents are built from `TASKEL_PUBLIC_URL` only, never from the `Host` header, and they are the

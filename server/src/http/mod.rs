@@ -1,6 +1,7 @@
 //! HTTP adapters (SPEC section 3). Handlers stay thin: they call `domain` and turn the result into JSON.
 
 pub mod activity;
+pub mod agents;
 pub mod assistant;
 pub mod attachments;
 pub mod auth;
@@ -121,6 +122,12 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/v1/admin/assistant",
             get(assistant::read).put(assistant::replace),
+        )
+        .route("/v1/admin/agents", get(agents::list).post(agents::create))
+        .route("/v1/admin/agents/{id}", patch(agents::update))
+        .route(
+            "/v1/admin/agents/{id}/token",
+            post(agents::new_token).delete(agents::revoke_token),
         )
         .route(
             "/v1/admin/webhooks",

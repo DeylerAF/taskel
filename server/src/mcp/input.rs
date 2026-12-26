@@ -451,8 +451,8 @@ pub struct AddTicketNoteArgs {
     pub body: String,
 }
 
-/// Arguments of `reply_to_ticket`. The reply is always a draft: the tool has no field that sends it, or that makes it public
-/// without a draft.
+/// Arguments of `reply_to_ticket`. The tool has no field that sends the reply: the domain publishes it when the caller is the agent
+/// that holds the ticket, and makes it a draft otherwise (docs/agents.md).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyToTicketArgs {

@@ -17,7 +17,7 @@ use crate::{
     actor::Actor,
     domain::{
         activity::{self, Changes, Entry},
-        attachments,
+        agents, attachments,
         common::{UserKind, Via},
         tickets::{self, StatusStamps, TicketStatus, key_of, stamps_after},
         validation,
@@ -81,6 +81,8 @@ pub struct TicketMessageDto {
     pub author_id: Option<Uuid>,
     pub author_name: Option<String>,
     pub author_is_staff: bool,
+    /// The author is an agent (docs/agents.md), which people see named as one.
+    pub author_is_agent: bool,
     pub sent_by_name: Option<String>,
     pub sent_at: Option<DateTime<Utc>>,
     pub body: String,
@@ -88,13 +90,15 @@ pub struct TicketMessageDto {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A public message as a client sees it. It names the author and whether the author is staff, and nothing else about staff.
+/// A public message as a client sees it. It names the author, whether the author is staff and whether it is an agent (an AI,
+/// docs/agents.md), and nothing else about staff.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, sqlx::FromRow)]
 #[ts(export)]
 pub struct ClientMessageDto {
     pub id: Uuid,
     pub author_name: Option<String>,
     pub author_is_staff: bool,
+    pub author_is_agent: bool,
     pub body: String,
     pub sent_at: DateTime<Utc>,
 }
@@ -169,7 +173,8 @@ pub enum MessageListAnswer {
 
 /// The columns of a message as staff see it. The author and the sender are joined from `users`.
 const STAFF_MESSAGE_SELECT: &str = "SELECT m.id, m.visibility, m.state, m.drafted_via, m.author_id, \
-     a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, s.name AS sent_by_name, \
+     a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, \
+     COALESCE(a.agent_autonomy IS NOT NULL, false) AS author_is_agent, s.name AS sent_by_name, \
      m.sent_at, m.body, m.created_at, m.updated_at \
      FROM ticket_messages m \
      LEFT JOIN users a ON a.id = m.author_id \
@@ -178,7 +183,7 @@ const STAFF_MESSAGE_SELECT: &str = "SELECT m.id, m.visibility, m.state, m.drafte
 /// The columns of a public message as a client sees it. The send time is `sent_at`; a sent message always has it, and
 /// the creation time stands in if it were ever missing.
 const CLIENT_MESSAGE_SELECT: &str = "SELECT m.id, a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, \
-     m.body, COALESCE(m.sent_at, m.created_at) AS sent_at \
+     COALESCE(a.agent_autonomy IS NOT NULL, false) AS author_is_agent, m.body, COALESCE(m.sent_at, m.created_at) AS sent_at \
      FROM ticket_messages m \
      LEFT JOIN users a ON a.id = m.author_id";
 
@@ -393,6 +398,23 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage) -> Result<Uuid, A
     Ok(id)
 }
 
+/// The refusal of a public reply sent at once by a caller who may not publish.
+pub const NOT_PUBLISHER_MESSAGE: &str = "With a token, a public reply is a draft that a person sends. Only the agent that holds \
+     this ticket publishes at once.";
+
+/// True when a staff caller may send a public reply to `ticket`, or send a draft of it (docs/agents.md). A person in a session
+/// may. An AI-facing call (a personal token, or MCP) may only when its account is an agent and the ticket is assigned to it.
+pub async fn may_publish(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    ticket: &tickets::CurrentTicket,
+) -> Result<bool, AppError> {
+    if !tickets::ai_facing(actor) {
+        return Ok(true);
+    }
+    Ok(ticket.assignee_id == Some(actor.user_id) && agents::is_agent(conn, actor.user_id).await?)
+}
+
 /// Posts a message to a ticket (`POST /tickets/{key}/messages`).
 ///
 /// A client user posts a public message, sent at once. A client message on a `waiting_client` or `resolved` ticket moves it to
@@ -416,12 +438,19 @@ pub async fn add(
         let visibility = input
             .visibility
             .ok_or_else(|| AppError::field("visibility", "Choose public or internal."))?;
-        let draft = input.draft.unwrap_or(false);
+        let publishes = may_publish(&mut tx, actor, &ticket).await?;
+        // A public reply that names no choice is sent when the caller may publish, and is a draft otherwise (docs/agents.md).
+        let draft = input
+            .draft
+            .unwrap_or(visibility == MessageVisibility::Public && !publishes);
         if draft && visibility == MessageVisibility::Internal {
             return Err(AppError::field(
                 "draft",
                 "Only a public reply can be a draft.",
             ));
+        }
+        if visibility == MessageVisibility::Public && !draft && !publishes {
+            return Err(AppError::field("draft", NOT_PUBLISHER_MESSAGE));
         }
         (visibility, draft)
     } else {
@@ -591,6 +620,9 @@ pub async fn send_draft(
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
     actor.require_staff()?;
+    if !may_publish(&mut tx, actor, &ticket).await? {
+        return Err(AppError::Forbidden);
+    }
     if state_of(&mut tx, ticket.id, message_id).await? != MessageState::Draft {
         return Err(AppError::Conflict("Only a draft can be sent.".to_owned()));
     }

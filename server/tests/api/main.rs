@@ -5,6 +5,7 @@
 mod common;
 
 mod activity;
+mod agents;
 mod assistant_chat;
 mod assistant_messages;
 mod assistant_settings;

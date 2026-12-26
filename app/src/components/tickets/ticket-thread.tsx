@@ -131,6 +131,7 @@ function ThreadMessage({ message, files }: { message: TicketMessageDto; files: A
         <span className="text-sm font-medium text-foreground">
           {message.author_name ?? t('common.unknown')}
         </span>
+        {message.author_is_agent ? <Badge variant="outline">{t('agents.badge')}</Badge> : null}
         <span>{formatDateTime(message.sent_at, locale, viewer.timezone)}</span>
       </div>
       <MarkdownText text={message.body} />

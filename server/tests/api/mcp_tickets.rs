@@ -282,12 +282,13 @@ async fn get_ticket_fences_what_clients_wrote_and_keeps_staff_text_apart(pool: P
     assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.text());
     tickets::insert_attachment(&pool, ticket_id, None, "shot.png").await;
 
-    // Staff answer through REST (a public reply) and through MCP (an internal note).
+    // Staff answer from the app (a public reply, in a session) and through MCP (an internal note).
+    let session = seed::session_for(&pool, world.member).await;
     let reply = work::call(
         &world.app,
         "POST",
         &format!("/api/v1/tickets/{key}/messages"),
-        Some(&world.token),
+        Some(&session),
         Some(json!({ "body": "We are on it.", "visibility": "public" })),
     )
     .await;
@@ -571,15 +572,12 @@ async fn a_reply_is_only_a_draft_and_no_client_endpoint_returns_it_until_staff_s
         );
     }
 
-    // A staff member sends the draft from the app (REST here): then the client sees it.
-    let sent = work::call(
-        &world.app,
-        "POST",
-        &format!("/api/v1/tickets/{key}/messages/{draft_id}/send"),
-        Some(&world.token),
-        None,
-    )
-    .await;
+    // The token that drafted it may not send it (docs/agents.md). A staff member sends it from the app: then the client sees it.
+    let path = format!("/api/v1/tickets/{key}/messages/{draft_id}/send");
+    let refused = work::call(&world.app, "POST", &path, Some(&world.token), None).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
+    let session = seed::session_for(&pool, world.member).await;
+    let sent = work::call(&world.app, "POST", &path, Some(&session), None).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
     let after = work::call(
         &world.app,

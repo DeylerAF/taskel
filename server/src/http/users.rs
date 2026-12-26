@@ -34,6 +34,8 @@ pub struct UserQuery {
     pub client_id: Option<Uuid>,
     pub active: Option<bool>,
     pub q: Option<String>,
+    /// `false` for people only, `true` for agents only (docs/agents.md).
+    pub agent: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -50,6 +52,7 @@ pub async fn list(
         client_id: query.client_id,
         active: query.active,
         q: query.q,
+        agent: query.agent,
     };
     Ok(Json(users::list(&state.db, &actor, filter, page).await?))
 }
