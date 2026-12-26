@@ -1,4 +1,5 @@
 import type {
+  AnswerSolution,
   ClientMessageDto,
   ClientMessageList,
   ClientTicketDetailDto,
@@ -67,6 +68,21 @@ export function addTicketMessage(
     method: 'POST',
     body,
   });
+}
+
+/**
+ * The client's answer to the version that message `messageId` offers (docs/solutions.md). A version that no longer waits for an
+ * answer is `conflict`.
+ */
+export function answerSolution(
+  key: string,
+  messageId: string,
+  body: AnswerSolution,
+): Promise<ClientTicketDetailDto> {
+  return api<ClientTicketDetailDto>(
+    `/api/v1/tickets/${encodeURIComponent(key)}/solutions/${encodeURIComponent(messageId)}/answer`,
+    { method: 'POST', body },
+  );
 }
 
 /**

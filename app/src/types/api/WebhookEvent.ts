@@ -3,4 +3,4 @@
 /**
  * What a webhook can report. The names are the `type` of the payload.
  */
-export type WebhookEvent = "ticket.created" | "ticket.commented" | "ticket.status_changed" | "ticket.assigned" | "task.created" | "task.updated" | "task.commented";
+export type WebhookEvent = "ticket.created" | "ticket.commented" | "ticket.status_changed" | "ticket.assigned" | "ticket.solution_accepted" | "ticket.solution_rejected" | "task.created" | "task.updated" | "task.commented";

@@ -5,6 +5,7 @@ import { ArrowLeft, Pencil } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { MarkdownText } from '@/components/common/markdown-text';
 import { EditTicketDialog } from '@/components/tickets/edit-ticket-dialog';
+import { SolutionLine } from '@/components/tickets/solution-line';
 import { StaffStatusBadge } from '@/components/tickets/ticket-badges';
 import { TicketComposer } from '@/components/tickets/ticket-composer';
 import { TicketSidePanel } from '@/components/tickets/ticket-side-panel';
@@ -15,7 +16,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useMarkTicketRead, useStaffTicket } from '@/hooks/use-tickets';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKey } from '@/lib/api/errors';
-import { type MessageKey, useT } from '@/lib/i18n/i18n-provider';
+import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { formatDateTime } from '@/lib/format';
+import { type MessageKey, useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_KIND_LABEL_KEYS, TICKET_PRIORITY_LABEL_KEYS } from '@/lib/labels';
 
 /** The frame of a ticket page for staff: a link back to the inbox, then the content. */
@@ -43,6 +46,8 @@ export function StaffTicketFrame({ children }: { children: ReactNode }) {
  */
 export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
   const t = useT();
+  const { locale } = useI18n();
+  const viewer = useCurrentUser();
   const query = useStaffTicket(ticketKey);
   const { mutate: markRead } = useMarkTicketRead();
   const ticket = query.data;
@@ -135,6 +140,29 @@ export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
                   <MarkdownText text={item.text} />
                 </div>
               ))}
+            </section>
+          ) : null}
+
+          {ticket.solution ? (
+            <section
+              aria-labelledby="ticket-solution-title"
+              className="flex flex-col gap-2 rounded-lg border-2 border-primary p-4"
+            >
+              <h2 id="ticket-solution-title" className="text-sm font-semibold">
+                {t('solutions.staffTitle')}
+              </h2>
+              <SolutionLine solution={ticket.solution} />
+              {ticket.solution.answered_at ? (
+                <p className="text-sm text-muted-foreground">
+                  {t('solutions.answeredBy', {
+                    name: ticket.solution.answered_by_name ?? t('common.unknown'),
+                    date: formatDateTime(ticket.solution.answered_at, locale, viewer.timezone),
+                  })}
+                </p>
+              ) : null}
+              {ticket.solution.verdict === 'accepted' ? (
+                <p className="text-sm">{t('solutions.staffAccepted')}</p>
+              ) : null}
             </section>
           ) : null}
 

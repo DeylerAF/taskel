@@ -285,7 +285,9 @@ async fn a_ticket_reports_its_changes_signed_and_without_any_text(pool: PgPool) 
                 "ticket.created",
                 "ticket.commented",
                 "ticket.status_changed",
-                "ticket.assigned"
+                "ticket.assigned",
+                "ticket.solution_accepted",
+                "ticket.solution_rejected"
             ]),
         ))
         .await;
@@ -366,6 +368,43 @@ async fn a_ticket_reports_its_changes_signed_and_without_any_text(pool: PgPool) 
         json!({ "from": "waiting_client", "to": "in_progress" })
     );
     assert!(!json!(payloads).to_string().contains("Private"));
+
+    // The client's answer to a version: its name goes in the payload, and what is still wrong does not (docs/solutions.md).
+    for (verdict, event) in [
+        (
+            json!({ "verdict": "rejected", "body": "Private reason" }),
+            "ticket.solution_rejected",
+        ),
+        (json!({ "verdict": "accepted" }), "ticket.solution_accepted"),
+    ] {
+        let offer = json!({
+            "body": "Private offer",
+            "visibility": "public",
+            "solution": { "version": "8ab4908", "test_url": "https://test.example.test/Private" },
+        });
+        let offer = world
+            .call("POST", &messages, &world.admin, Some(offer))
+            .await;
+        let message = offer["id"].as_str().expect("an id");
+        world.send().await;
+        world.receiver.take_payloads();
+        let answer = format!("{uri}/solutions/{message}/answer");
+        world
+            .call("POST", &answer, &world.client, Some(verdict))
+            .await;
+        world.send().await;
+        let payloads = world.receiver.take_payloads();
+        let said = payloads
+            .iter()
+            .find(|payload| payload["type"] == event)
+            .expect("the client's answer");
+        assert_eq!(
+            said["change"],
+            json!({ "message_id": message, "version": "8ab4908" })
+        );
+        assert_eq!(said["actor"]["kind"], "client");
+        assert!(!json!(payloads).to_string().contains("Private"));
+    }
 }
 
 #[sqlx::test]

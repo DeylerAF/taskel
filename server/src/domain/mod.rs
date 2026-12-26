@@ -28,6 +28,7 @@ pub mod reports;
 pub mod sessions;
 pub mod tasks;
 pub mod ticket_messages;
+pub mod ticket_solutions;
 pub mod tickets;
 pub mod time;
 pub mod users;

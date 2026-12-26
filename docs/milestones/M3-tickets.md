@@ -104,7 +104,8 @@ create index tasks_ticket_idx on tasks (ticket_id) where ticket_id is not null;
 - **Status.** Staff set any status. Entering `resolved` sets `resolved_at` (cleared when it reopens); entering
   `closed` or `rejected` sets `closed_at`. The first public reply sent by staff sets `first_response_at`. A client
   message on a `waiting_client` or `resolved` ticket moves it to `in_progress`. A client user may only set
-  `closed`. A `closed` or `rejected` ticket accepts no new client messages.
+  `closed`. A `closed` or `rejected` ticket accepts no new client messages. Added later: a reply that offers a version moves the
+  ticket to `waiting_client`, and the client's answer to it moves it to `in_progress` (`docs/solutions.md`).
 - **Unread.** `ticket_reads` keeps each user's last read time; a ticket is unread for a user when something they
   are allowed to see was added by someone else after that time (for a new ticket: staff who never opened it).
   Opening the detail marks it read.

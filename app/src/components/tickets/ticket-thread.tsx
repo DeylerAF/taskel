@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { ConfirmAction } from '@/components/common/confirm-action';
 import { MarkdownText } from '@/components/common/markdown-text';
 import { AttachmentList } from '@/components/portal/attachment-list';
+import { SolutionLine } from '@/components/tickets/solution-line';
 import { type MessageKind, MessageKindBadge } from '@/components/tickets/ticket-badges';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -135,6 +136,7 @@ function ThreadMessage({ message, files }: { message: TicketMessageDto; files: A
         <span>{formatDateTime(message.sent_at, locale, viewer.timezone)}</span>
       </div>
       <MarkdownText text={message.body} />
+      {message.solution ? <SolutionLine solution={message.solution} /> : null}
       <AttachmentList attachments={files} />
     </li>
   );
@@ -247,6 +249,7 @@ function DraftMessage({
       ) : (
         <MarkdownText text={draft.body} />
       )}
+      {draft.solution ? <SolutionLine solution={draft.solution} /> : null}
 
       <AttachmentList attachments={files} />
 

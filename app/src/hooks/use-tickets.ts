@@ -4,6 +4,7 @@ import { retryWhenUnreachable } from '@/lib/api/query';
 import {
   addStaffMessage,
   addTicketMessage,
+  answerSolution,
   createStaffTicket,
   createTicket,
   createTicketTask,
@@ -23,6 +24,7 @@ import {
 } from '@/lib/api/tickets';
 import { uploadFailureReason, type Rejection } from '@/lib/attachments';
 import type {
+  AnswerSolution,
   CreateTicket,
   CreateTicketMessage,
   CreateTicketTask,
@@ -143,6 +145,16 @@ export function useAddTicketMessage() {
     mutationFn: ({ key, body }: { key: string; body: CreateTicketMessage }) =>
       addTicketMessage(key, body),
     onSuccess: () => invalidate(),
+  });
+}
+
+/** The client's answer to a version. A refusal asks the ticket again too: a newer version may be what waits now. */
+export function useAnswerSolution() {
+  const invalidate = useInvalidateTicketData();
+  return useMutation({
+    mutationFn: ({ key, id, body }: { key: string; id: string; body: AnswerSolution }) =>
+      answerSolution(key, id, body),
+    onSettled: () => invalidate(),
   });
 }
 

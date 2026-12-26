@@ -20,6 +20,7 @@ use crate::{
             self, CreateTicketMessage, MessageAnswer, MessageListAnswer, TicketMessageDto,
             UpdateTicketMessage,
         },
+        ticket_solutions::{self, AnswerSolution},
         tickets::{
             self, CreateTicket, CreateTicketTask, SimilarTicketList, TicketAnswer, TicketFilter,
             TicketKind, TicketListAnswer, TicketPriority, TicketSort, TicketStatus, UpdateTicket,
@@ -220,6 +221,20 @@ pub async fn discard_message(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /tickets/{key}/solutions/{id}/answer`: the client's answer to the version that message `id` offers (docs/solutions.md).
+pub async fn answer_solution(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path((key, id)): Path<(String, String)>,
+    ApiJson(body): ApiJson<AnswerSolution>,
+) -> Result<Json<TicketAnswer>, AppError> {
+    count_client_write(&state, &actor)?;
+    let id = resource_id(&id)?;
+    Ok(Json(
+        ticket_solutions::answer(&state.db, &actor, &key, id, body, Utc::now()).await?,
+    ))
 }
 
 /// `POST /tickets/{key}/read`: marks the ticket read for the caller. Answers 204.

@@ -19,6 +19,7 @@ use crate::{
         activity::{self, Changes, Entry},
         agents, attachments,
         common::{UserKind, Via},
+        ticket_solutions::{self, JOINS, NewSolution, SOLUTION_JSON, SolutionDto},
         tickets::{self, StatusStamps, TicketStatus, key_of, stamps_after},
         validation,
     },
@@ -88,6 +89,9 @@ pub struct TicketMessageDto {
     pub body: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The version this reply asks the client to try (docs/solutions.md), when it asks for that.
+    #[sqlx(json(nullable))]
+    pub solution: Option<SolutionDto>,
 }
 
 /// A public message as a client sees it. It names the author, whether the author is staff and whether it is an agent (an AI,
@@ -101,10 +105,12 @@ pub struct ClientMessageDto {
     pub author_is_agent: bool,
     pub body: String,
     pub sent_at: DateTime<Utc>,
+    #[sqlx(json(nullable))]
+    pub solution: Option<SolutionDto>,
 }
 
 /// Body of `POST /tickets/{key}/messages`. A client user gives `body` only. Staff give `body` and `visibility`, and may give
-/// `draft: true` for a public reply that stays a draft. Unknown fields are refused.
+/// `draft: true` for a public reply that stays a draft, and `solution` for one that asks the client to try a version. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -114,6 +120,8 @@ pub struct CreateTicketMessage {
     pub visibility: Option<MessageVisibility>,
     #[ts(optional = nullable)]
     pub draft: Option<bool>,
+    #[ts(optional = nullable)]
+    pub solution: Option<NewSolution>,
 }
 
 /// Body of `PATCH /tickets/{key}/messages/{id}`: the new text of a draft. Unknown fields are refused.
@@ -172,20 +180,29 @@ pub enum MessageListAnswer {
 }
 
 /// The columns of a message as staff see it. The author and the sender are joined from `users`.
-const STAFF_MESSAGE_SELECT: &str = "SELECT m.id, m.visibility, m.state, m.drafted_via, m.author_id, \
+fn staff_message_select() -> String {
+    format!(
+        "SELECT m.id, m.visibility, m.state, m.drafted_via, m.author_id, \
      a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, \
      COALESCE(a.agent_autonomy IS NOT NULL, false) AS author_is_agent, s.name AS sent_by_name, \
-     m.sent_at, m.body, m.created_at, m.updated_at \
+     m.sent_at, m.body, m.created_at, m.updated_at, {SOLUTION_JSON} AS solution \
      FROM ticket_messages m \
      LEFT JOIN users a ON a.id = m.author_id \
-     LEFT JOIN users s ON s.id = m.sent_by";
+     LEFT JOIN users s ON s.id = m.sent_by {JOINS}"
+    )
+}
 
 /// The columns of a public message as a client sees it. The send time is `sent_at`; a sent message always has it, and
 /// the creation time stands in if it were ever missing.
-const CLIENT_MESSAGE_SELECT: &str = "SELECT m.id, a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, \
-     COALESCE(a.agent_autonomy IS NOT NULL, false) AS author_is_agent, m.body, COALESCE(m.sent_at, m.created_at) AS sent_at \
+fn client_message_select() -> String {
+    format!(
+        "SELECT m.id, a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, \
+     COALESCE(a.agent_autonomy IS NOT NULL, false) AS author_is_agent, m.body, COALESCE(m.sent_at, m.created_at) AS sent_at, \
+     {SOLUTION_JSON} AS solution \
      FROM ticket_messages m \
-     LEFT JOIN users a ON a.id = m.author_id";
+     LEFT JOIN users a ON a.id = m.author_id {JOINS}"
+    )
+}
 
 /// Where a page of older messages starts: the send time and the id of the sent message that `before` names (milestone M4-0S,
 /// item 6). The order of a thread is the send time, then the id.
@@ -240,7 +257,7 @@ pub async fn sent_for_staff(
          AND ($2::timestamptz IS NULL OR (m.sent_at, m.id) < ($2::timestamptz, $3::uuid)) \
          ORDER BY m.sent_at DESC, m.id DESC LIMIT $4) recent \
          ORDER BY recent.sent_at, recent.id",
-        select = STAFF_MESSAGE_SELECT
+        select = staff_message_select()
     );
     let messages = sqlx::query_as::<_, TicketMessageDto>(AssertSqlSafe(sql))
         .bind(ticket_id)
@@ -259,7 +276,7 @@ pub async fn drafts_for_staff(
 ) -> Result<Vec<TicketMessageDto>, AppError> {
     let sql = format!(
         "{select} WHERE m.ticket_id = $1 AND m.state = 'draft' ORDER BY m.created_at, m.id",
-        select = STAFF_MESSAGE_SELECT
+        select = staff_message_select()
     );
     Ok(sqlx::query_as::<_, TicketMessageDto>(AssertSqlSafe(sql))
         .bind(ticket_id)
@@ -291,7 +308,7 @@ pub async fn public_for_client(
          AND ($2::timestamptz IS NULL OR (m.sent_at, m.id) < ($2::timestamptz, $3::uuid)) \
          ORDER BY COALESCE(m.sent_at, m.created_at) DESC, m.id DESC LIMIT $4) recent \
          ORDER BY recent.sent_at, recent.id",
-        select = CLIENT_MESSAGE_SELECT
+        select = client_message_select()
     );
     let messages = sqlx::query_as::<_, ClientMessageDto>(AssertSqlSafe(sql))
         .bind(ticket_id)
@@ -319,7 +336,7 @@ async fn state_of(
 
 /// One message as staff see it.
 async fn staff_message(conn: &mut PgConnection, id: Uuid) -> Result<TicketMessageDto, AppError> {
-    let sql = format!("{select} WHERE m.id = $1", select = STAFF_MESSAGE_SELECT);
+    let sql = format!("{select} WHERE m.id = $1", select = staff_message_select());
     Ok(sqlx::query_as::<_, TicketMessageDto>(AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(conn)
@@ -328,7 +345,7 @@ async fn staff_message(conn: &mut PgConnection, id: Uuid) -> Result<TicketMessag
 
 /// One public message as a client sees it.
 async fn client_message(conn: &mut PgConnection, id: Uuid) -> Result<ClientMessageDto, AppError> {
-    let sql = format!("{select} WHERE m.id = $1", select = CLIENT_MESSAGE_SELECT);
+    let sql = format!("{select} WHERE m.id = $1", select = client_message_select());
     Ok(sqlx::query_as::<_, ClientMessageDto>(AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(conn)
@@ -419,7 +436,8 @@ pub async fn may_publish(
 ///
 /// A client user posts a public message, sent at once. A client message on a `waiting_client` or `resolved` ticket moves it to
 /// `in_progress`. A client cannot post on a `closed` or `rejected` ticket: `conflict`. Staff post an internal note or a public
-/// reply, sent at once, or a public draft. The first public reply sent by staff sets `first_response_at`. A message that is
+/// reply, sent at once, or a public draft. A public reply may offer a solution (docs/solutions.md): once it is sent, the ticket is
+/// `waiting_client`, and on a closed or rejected ticket it is `conflict`. The first public reply sent by staff sets `first_response_at`. A message that is
 /// sent makes the ticket's `updated_at` move; an internal note and a draft do not, because a client can see that timestamp.
 pub async fn add(
     db: &PgPool,
@@ -431,7 +449,7 @@ pub async fn add(
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
     let staff = actor.kind == UserKind::Staff;
-    if !staff && (input.visibility.is_some() || input.draft.is_some()) {
+    if !staff && (input.visibility.is_some() || input.draft.is_some() || input.solution.is_some()) {
         return Err(AppError::Forbidden);
     }
     let (visibility, draft) = if staff {
@@ -456,10 +474,25 @@ pub async fn add(
     } else {
         (MessageVisibility::Public, false)
     };
+    if input.solution.is_some() && visibility == MessageVisibility::Internal {
+        return Err(AppError::field(
+            "solution",
+            "Only a public reply can offer a solution.",
+        ));
+    }
+    let solution = input.solution.map(NewSolution::checked).transpose()?;
     let body = validation::message_body(&input.body)?;
     // A public message that an AI model writes names only this client's tickets and projects (milestone M3, security review).
     if tickets::ai_facing(actor) && visibility == MessageVisibility::Public {
         tickets::ensure_no_other_client_reference(&mut tx, ticket.client_id, &body).await?;
+        if let Some(solution) = &solution {
+            let named = format!(
+                "{} {}",
+                solution.version,
+                solution.test_url.as_deref().unwrap_or_default()
+            );
+            tickets::ensure_no_other_client_reference(&mut tx, ticket.client_id, &named).await?;
+        }
     }
     if !staff && ticket.status.is_closed() {
         return Err(AppError::Conflict(
@@ -497,6 +530,10 @@ pub async fn add(
     .execute(&mut *tx)
     .await?;
 
+    if let Some(solution) = &solution {
+        ticket_solutions::insert(&mut tx, id, solution).await?;
+    }
+
     let public_sent = sent && visibility == MessageVisibility::Public;
     let status = if !staff
         && matches!(
@@ -504,6 +541,8 @@ pub async fn add(
             TicketStatus::WaitingClient | TicketStatus::Resolved
         ) {
         TicketStatus::InProgress
+    } else if public_sent && solution.is_some() {
+        ticket_solutions::status_when_offered(ticket.status)?
     } else {
         ticket.status
     };
@@ -608,7 +647,8 @@ pub async fn edit_draft(
     Ok(message)
 }
 
-/// Sends a draft (`POST /tickets/{key}/messages/{id}/send`). Staff only. It stamps `sent_by` and `sent_at`, and the first
+/// Sends a draft (`POST /tickets/{key}/messages/{id}/send`). Staff only. A draft that offers a solution moves the ticket to
+/// `waiting_client`, as one sent at once does. It stamps `sent_by` and `sent_at`, and the first
 /// public reply sent by staff sets `first_response_at`. A message that is not a draft is `conflict`.
 pub async fn send_draft(
     db: &PgPool,
@@ -634,8 +674,14 @@ pub async fn send_draft(
     .bind(now)
     .execute(&mut *tx)
     .await?;
+    let status = if ticket_solutions::offers(&mut tx, message_id).await? {
+        ticket_solutions::status_when_offered(ticket.status)?
+    } else {
+        ticket.status
+    };
+    ticket_solutions::move_ticket(&mut tx, actor, &ticket, status, now).await?;
     sqlx::query(
-        "UPDATE tickets SET first_response_at = COALESCE(first_response_at, $2), updated_at = $2 WHERE id = $1",
+        "UPDATE tickets SET first_response_at = COALESCE(first_response_at, $2) WHERE id = $1",
     )
     .bind(ticket.id)
     .bind(now)

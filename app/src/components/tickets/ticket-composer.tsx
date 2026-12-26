@@ -2,9 +2,11 @@
 
 import { useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { toast } from 'sonner';
+import { FieldError } from '@/components/common/field-error';
 import { AttachmentPicker } from '@/components/portal/attachment-picker';
 import { PendingFileList } from '@/components/portal/pending-files';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -16,7 +18,8 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { usePendingFiles } from '@/hooks/use-pending-files';
 import { useAddStaffMessage, useUploadTicketFiles } from '@/hooks/use-tickets';
-import { errorMessageKey } from '@/lib/api/errors';
+import { ApiError } from '@/lib/api/client';
+import { errorMessageKeyWith } from '@/lib/api/errors';
 import { checkFiles, describeRejections, filesFromClipboard } from '@/lib/attachments';
 import { type MessageKey, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_LIMITS } from '@/lib/tickets';
@@ -84,6 +87,12 @@ export function TicketComposer({
   const [mode, setMode] = useState<ComposerMode>('reply');
   const [body, setBody] = useState('');
   const [tooLong, setTooLong] = useState(false);
+  const [offering, setOffering] = useState(false);
+  const [version, setVersion] = useState('');
+  const [testUrl, setTestUrl] = useState('');
+  const [refused, setRefused] = useState({ version: false, testUrl: false });
+  // A note never offers a version: the client would not read it.
+  const offers = offering && mode !== 'internal';
   const busy = send.isPending || upload.isPending;
 
   function addFiles(incoming: File[]) {
@@ -112,29 +121,41 @@ export function TicketComposer({
       body: text,
       visibility: written === 'internal' ? 'internal' : 'public',
       draft: written === 'draft',
+      solution: offers ? { version: version.trim(), test_url: testUrl.trim() || null } : null,
     };
+    setRefused({ version: false, testUrl: false });
     send.mutate(
       { key: ticketKey, body: payload },
       {
         onSuccess: async (message) => {
           setBody('');
+          setOffering(false);
+          setVersion('');
+          setTestUrl('');
           pending.clear();
           if (files.length === 0) {
             toast.success(t(MODE_DONE[written]));
             return;
           }
-          const refused = await upload.mutateAsync({
+          const refusedFiles = await upload.mutateAsync({
             key: ticketKey,
             files,
             messageId: message.id,
           });
-          if (refused.length > 0) {
-            toast.error(t('portal.filesNotAdded', { list: describeRejections(refused, t) }));
+          if (refusedFiles.length > 0) {
+            toast.error(t('portal.filesNotAdded', { list: describeRejections(refusedFiles, t) }));
           } else {
             toast.success(t(MODE_DONE[written]));
           }
         },
-        onError: (error) => toast.error(t(errorMessageKey(error))),
+        onError: (error) => {
+          const fields = error instanceof ApiError ? error.fields : {};
+          if ('version' in fields || 'test_url' in fields) {
+            setRefused({ version: 'version' in fields, testUrl: 'test_url' in fields });
+          } else {
+            toast.error(t(errorMessageKeyWith(error, { conflict: 'solutions.closedTicket' })));
+          }
+        },
       },
     );
   }
@@ -210,13 +231,78 @@ export function TicketComposer({
           ? t('portal.textTooLong', { max: TICKET_LIMITS.message })
           : t('tickets.composerHint')}
       </p>
+      {mode === 'internal' ? null : (
+        <div className="flex flex-col gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="size-4 accent-primary"
+              checked={offering}
+              disabled={busy}
+              aria-describedby="composer-solution-hint"
+              onChange={(event) => setOffering(event.target.checked)}
+            />
+            {t('solutions.offer')}
+          </label>
+          <p id="composer-solution-hint" className="text-xs text-muted-foreground">
+            {t('solutions.offerHint')}
+          </p>
+          {offering ? (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="composer-version">{t('solutions.version')}</Label>
+                <Input
+                  id="composer-version"
+                  autoComplete="off"
+                  className="bg-background"
+                  placeholder="v1.4.2"
+                  value={version}
+                  disabled={busy}
+                  aria-invalid={refused.version ? true : undefined}
+                  aria-describedby={refused.version ? 'composer-version-error' : undefined}
+                  onChange={(event) => {
+                    setVersion(event.target.value);
+                    setRefused((now) => ({ ...now, version: false }));
+                  }}
+                />
+                <FieldError
+                  id="composer-version-error"
+                  message={refused.version ? t('solutions.versionRefused') : undefined}
+                />
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="composer-test-url">{t('solutions.testUrl')}</Label>
+                <Input
+                  id="composer-test-url"
+                  type="url"
+                  autoComplete="off"
+                  className="bg-background"
+                  placeholder="https://"
+                  value={testUrl}
+                  disabled={busy}
+                  aria-invalid={refused.testUrl ? true : undefined}
+                  aria-describedby={refused.testUrl ? 'composer-test-url-error' : undefined}
+                  onChange={(event) => {
+                    setTestUrl(event.target.value);
+                    setRefused((now) => ({ ...now, testUrl: false }));
+                  }}
+                />
+                <FieldError
+                  id="composer-test-url-error"
+                  message={refused.testUrl ? t('solutions.testUrlRefused') : undefined}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
       <AttachmentPicker id="composer-files" disabled={busy} onFiles={addFiles} />
       <PendingFileList files={pending.files} onRemove={pending.remove} />
       <div className="flex justify-end">
         <Button
           type="submit"
           variant={mode === 'reply' ? 'default' : 'outline'}
-          disabled={busy || body.trim() === ''}
+          disabled={busy || body.trim() === '' || (offers && version.trim() === '')}
         >
           {busy ? t('common.saving') : t(MODE_SUBMIT[mode])}
         </Button>

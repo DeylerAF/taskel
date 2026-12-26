@@ -174,7 +174,7 @@ async fn the_schemas_of_the_ticket_tools_refuse_unknown_fields_and_free_text(poo
         .cloned()
         .collect();
     reply_fields.sort();
-    assert_eq!(reply_fields, ["body", "key"]);
+    assert_eq!(reply_fields, ["body", "key", "test_url", "version"]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

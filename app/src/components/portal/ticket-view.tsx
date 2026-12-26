@@ -10,7 +10,9 @@ import { MarkdownText } from '@/components/common/markdown-text';
 import { AttachmentList } from '@/components/portal/attachment-list';
 import { AttachmentPicker } from '@/components/portal/attachment-picker';
 import { ReplyBox } from '@/components/portal/reply-box';
+import { SolutionPanel } from '@/components/portal/solution-panel';
 import { TicketStatusBadge } from '@/components/portal/ticket-badges';
+import { SolutionLine } from '@/components/tickets/solution-line';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -123,7 +125,16 @@ export function TicketView({ ticketKey }: { ticketKey: string }) {
         )}
       </header>
 
-      {ticket.status === 'waiting_client' ? (
+      {ticket.solution ? (
+        <SolutionPanel
+          key={ticket.solution.message_id}
+          ticketKey={ticketKey}
+          solution={ticket.solution}
+          canAnswer={ticket.can_answer_solution}
+        />
+      ) : null}
+
+      {ticket.status === 'waiting_client' && ticket.solution?.verdict !== null ? (
         <p className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
           {t('portal.waitingNotice')}
         </p>
@@ -303,6 +314,7 @@ function ClientThread({
                 <span>{formatDateTime(message.sent_at, locale, viewer.timezone)}</span>
               </div>
               <MarkdownText text={message.body} />
+              {message.solution ? <SolutionLine solution={message.solution} /> : null}
               <AttachmentList
                 attachments={attachments.filter(
                   (attachment) => attachment.message_id === message.id,
