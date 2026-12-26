@@ -2,6 +2,7 @@
 import type { DraftedVia } from "./DraftedVia";
 import type { MessageState } from "./MessageState";
 import type { MessageVisibility } from "./MessageVisibility";
+import type { SolutionDto } from "./SolutionDto";
 
 /**
  * A message as staff see it: any visibility and state. `sent_by_name` is the person who sent it, which is empty for a draft.
@@ -10,4 +11,8 @@ export type TicketMessageDto = { id: string, visibility: MessageVisibility, stat
 /**
  * The author is an agent (docs/agents.md), which people see named as one.
  */
-author_is_agent: boolean, sent_by_name: string | null, sent_at: string | null, body: string, created_at: string, updated_at: string, };
+author_is_agent: boolean, sent_by_name: string | null, sent_at: string | null, body: string, created_at: string, updated_at: string, 
+/**
+ * The version this reply asks the client to try (docs/solutions.md), when it asks for that.
+ */
+solution: SolutionDto | null, };

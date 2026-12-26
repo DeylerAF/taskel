@@ -40,6 +40,7 @@ mod reports;
 mod seed_demo;
 mod sessions;
 mod similar_and_portal;
+mod solutions;
 mod static_files;
 mod task_list;
 mod tasks;

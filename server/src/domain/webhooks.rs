@@ -80,6 +80,12 @@ pub enum WebhookEvent {
     TicketStatusChanged,
     #[serde(rename = "ticket.assigned")]
     TicketAssigned,
+    /// The client says that the version it tried works (docs/solutions.md).
+    #[serde(rename = "ticket.solution_accepted")]
+    TicketSolutionAccepted,
+    /// The client says that the version it tried is still wrong.
+    #[serde(rename = "ticket.solution_rejected")]
+    TicketSolutionRejected,
     #[serde(rename = "task.created")]
     TaskCreated,
     #[serde(rename = "task.updated")]
@@ -90,11 +96,13 @@ pub enum WebhookEvent {
 
 impl WebhookEvent {
     /// Every event, in the order the API answers them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::TicketCreated,
         Self::TicketCommented,
         Self::TicketStatusChanged,
         Self::TicketAssigned,
+        Self::TicketSolutionAccepted,
+        Self::TicketSolutionRejected,
         Self::TaskCreated,
         Self::TaskUpdated,
         Self::TaskCommented,
@@ -106,6 +114,8 @@ impl WebhookEvent {
             Self::TicketCommented => "ticket.commented",
             Self::TicketStatusChanged => "ticket.status_changed",
             Self::TicketAssigned => "ticket.assigned",
+            Self::TicketSolutionAccepted => "ticket.solution_accepted",
+            Self::TicketSolutionRejected => "ticket.solution_rejected",
             Self::TaskCreated => "task.created",
             Self::TaskUpdated => "task.updated",
             Self::TaskCommented => "task.commented",
@@ -671,6 +681,13 @@ fn events_of(action: &str, data: &Value) -> Vec<(WebhookEvent, Map<String, Value
             .get(field)
             .map(|change| json!({ "from": change["old"], "to": change["new"] }))
     };
+    // The version is a commit or a release, never a sentence (`ticket_solutions`), so it may go in a payload.
+    let answered = || {
+        vec![
+            ("message_id", data["message_id"].clone()),
+            ("version", data["version"].clone()),
+        ]
+    };
     let mut found = Vec::new();
     let mut push = |event, entries: Vec<(&str, Value)>| {
         let detail = entries
@@ -700,6 +717,8 @@ fn events_of(action: &str, data: &Value) -> Vec<(WebhookEvent, Map<String, Value
                 );
             }
         }
+        "ticket.solution_accepted" => push(WebhookEvent::TicketSolutionAccepted, answered()),
+        "ticket.solution_rejected" => push(WebhookEvent::TicketSolutionRejected, answered()),
         "task.created" => push(WebhookEvent::TaskCreated, vec![]),
         "task.updated" => {
             let fields: Vec<&String> = changes

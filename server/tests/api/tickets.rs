@@ -174,9 +174,11 @@ async fn list_get(w: &World, uri: &str, token: &str) -> Reply {
 }
 
 /// The field names every client answer must have, as the tests compare them.
-const CLIENT_DETAIL_FIELDS: [&str; 20] = [
+const CLIENT_DETAIL_FIELDS: [&str; 22] = [
     "actual_behavior",
     "attachments",
+    "can_answer_solution",
+    "solution",
     "created_at",
     "description",
     "environment",
@@ -215,7 +217,8 @@ const CLIENT_LIST_FIELDS: [&str; 13] = [
 ];
 
 /// The field names of a public message as a client sees it.
-const CLIENT_MESSAGE_FIELDS: [&str; 6] = [
+const CLIENT_MESSAGE_FIELDS: [&str; 7] = [
+    "solution",
     "author_is_agent",
     "author_is_staff",
     "author_name",
@@ -235,7 +238,8 @@ const CLIENT_ATTACHMENT_FIELDS: [&str; 6] = [
 ];
 
 /// The field names of a message as staff see it.
-const STAFF_MESSAGE_FIELDS: [&str; 13] = [
+const STAFF_MESSAGE_FIELDS: [&str; 14] = [
+    "solution",
     "author_id",
     "author_is_agent",
     "author_is_staff",

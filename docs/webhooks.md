@@ -23,13 +23,16 @@ One `POST` with a JSON body for each change:
 | `ticket.commented` | A public message is sent, by the client or by staff | `message_id` |
 | `ticket.status_changed` | The status changes | `status` |
 | `ticket.assigned` | The assignee changes | `assignee_id`, with `from` and `to` |
+| `ticket.solution_accepted` | The client says that the version it tried works (`docs/solutions.md`) | `message_id`, `version` |
+| `ticket.solution_rejected` | The client says that it is still wrong; its reason is the message of a `ticket.commented` | `message_id`, `version` |
 | `task.created` | A task is created | empty |
 | `task.updated` | A task changes | `fields` (names), and `status` or `assignee_id` when they changed |
 | `task.commented` | Somebody comments on a task | `comment_id` |
 
 - A task event has `task` in place of `ticket`. `project` is `null` for a ticket without one. `actor.id` is `null` for a change that no
   account made.
-- **No text that a person wrote is ever sent**: no title, description, message or name. The application reads the ticket or the task
+- **No text that a person wrote is ever sent**: no title, description, message or name. `version` is a commit, a tag or a
+  release, which cannot hold a sentence. The application reads the ticket or the task
   with its own token, and gets what that token may see.
 - Internal notes and drafts are not reported.
 - A webhook marked "An AI reads these changes" gets nothing of a ticket whose client has no AI consent.

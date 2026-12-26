@@ -96,6 +96,8 @@ export const ACTIVITY_ACTION_LABEL_KEYS: Partial<Record<string, MessageKey>> = {
   'ticket.draft_discarded': 'activity.action.ticket.draftDiscarded',
   'ticket.attachment_added': 'activity.action.ticket.attachmentAdded',
   'ticket.task_created': 'activity.action.ticket.taskCreated',
+  'ticket.solution_accepted': 'activity.action.ticket.solutionAccepted',
+  'ticket.solution_rejected': 'activity.action.ticket.solutionRejected',
   'model_connection.created': 'activity.action.modelConnection.created',
   'model_connection.updated': 'activity.action.modelConnection.updated',
   'model_connection.removed': 'activity.action.modelConnection.removed',

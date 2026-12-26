@@ -236,6 +236,10 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
   writes a public reply as a draft. An agent takes a ticket only when nobody holds it and its autonomy is `all`, and changes the
   assignee only of a ticket it holds (`tickets::agent_may_assign`). `UserDto.agent` and a message's `author_is_agent` name it. The
   `agent.*` activity rows are read like those of the settings below.
+- **Solutions** (`docs/solutions.md`, migration 0017): `ticket_solutions` holds the version that a public reply asks the client to try,
+  and the answer. Only the reporter and an administrator of the client answer (`ticket_solutions::may_answer`), only the newest version
+  sent, and only by the answer route: a comment never counts. Offering moves the ticket to `waiting_client`, answering to `in_progress`.
+  Resolving, closing or rejecting the ticket ends the round (`settle`).
 - **Activity of the settings** (M6-S): `model_connection.created`, `model_connection.updated` (the fields that changed, never a value of the key), `model_connection.removed`, `model_connection.tested` (the result) and `assistant.updated` (the old and new values of the connection, model, effort and training switch). The `entity_type` is `model_connection` or `assistant`. These rows are read by an administrator's session only, in the count and the page of the activity log: a member, a client user and a personal token, an administrator's included, see none of them (M6 security review).
 - **OAuth** (M5-A, decisions in `docs/milestones/M5-oauth.md`): the authorization server lives under `/oauth` and `/.well-known`,
   outside `/api`. Its three metadata documents are built from `TASKEL_PUBLIC_URL` only, never from the `Host` header, and they are the

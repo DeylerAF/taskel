@@ -23,6 +23,7 @@ use crate::{
         ticket_messages::{
             self, CreateTicketMessage, MessageState, MessageVisibility, TicketMessageDto,
         },
+        ticket_solutions::NewSolution,
         tickets::{
             self, CreateTicketTask, TicketDetailDto, TicketDto, TicketFilter, TicketKind,
             TicketPriority, TicketSort, TicketStatus, UpdateTicket,
@@ -80,6 +81,15 @@ fn fence_message(answer: &mut Value) {
     } else {
         reply::fence_external(answer, &["author_name", "sent_by_name", "body"]);
     }
+    fence_solution(answer);
+}
+
+/// The solution of a ticket or of a message, when it has one: staff wrote its address, and a client user answered it.
+fn fence_solution(answer: &mut Value) {
+    if let Some(solution) = answer.get_mut("solution").filter(|value| value.is_object()) {
+        reply::fence(solution, &["test_url"]);
+        reply::fence_external(solution, &["answered_by_name"]);
+    }
 }
 
 /// The attachments of a ticket: the file names are external text, because a client may have named the file. The uploader's
@@ -103,6 +113,7 @@ fn detail_value(detail: &TicketDetailDto) -> Result<Value, AppError> {
         }
     }
     fence_attachments(&mut answer);
+    fence_solution(&mut answer);
     for task in items(&mut answer, "linked_tasks") {
         reply::fence(task, &["title"]);
     }
@@ -234,7 +245,9 @@ impl TaskelMcp {
     #[tool(
         description = "Writes a public reply to a ticket. If your account is an agent and the ticket is assigned to you, the reply \
                        is published and the client sees it at once. Otherwise it is a draft: a staff member reads and sends it from \
-                       the app, and clients see it only after that. The answer says which.",
+                       the app, and clients see it only after that. The answer says which. To ask the client to try a \
+                       finished version, give version and, if there is one, test_url: the client then answers that it works \
+                       or that it is still wrong. A comment is never that answer.",
         annotations(
             title = "Reply to ticket",
             read_only_hint = false,
@@ -379,6 +392,7 @@ async fn note_answer(
         body: args.body,
         visibility: Some(MessageVisibility::Internal),
         draft: None,
+        solution: None,
     };
     let message = ticket_messages::add(db, caller, &args.key, input, Utc::now())
         .await?
@@ -391,12 +405,24 @@ async fn reply_answer(
     caller: &Actor,
     args: ReplyToTicketArgs,
 ) -> Result<Value, AppError> {
+    let solution = match (args.version, args.test_url) {
+        (Some(version), test_url) => Some(NewSolution { version, test_url }),
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(AppError::field(
+                "version",
+                "Name the version that the client will try at test_url.",
+            ));
+        }
+    };
+    let offers = solution.is_some();
     // The domain decides: the agent that holds the ticket publishes at once, and any other caller writes a draft that a staff
     // member sends from the app (docs/agents.md). The tool has no field that asks for either.
     let input = CreateTicketMessage {
         body: args.body,
         visibility: Some(MessageVisibility::Public),
         draft: None,
+        solution,
     };
     let message = ticket_messages::add(db, caller, &args.key, input, Utc::now())
         .await?
@@ -404,6 +430,11 @@ async fn reply_answer(
     let mut answer = message_value(&message)?;
     answer["next_step"] = if message.state == MessageState::Draft {
         json!("A staff member must send this draft from the app. Clients see it only after that.")
+    } else if offers {
+        json!(
+            "Published: the client sees this version now and is asked if it works. get_ticket says the answer in \
+             solution.verdict: accepted, rejected, or null while there is none."
+        )
     } else {
         json!(
             "Published: the client sees this reply now, because you are the agent that holds this ticket."

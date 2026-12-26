@@ -25,6 +25,8 @@ holds, and people see it named as an agent. Migration 0016; the rules are in `se
 A public reply that names no `draft` is sent when the caller may publish, and is a draft otherwise. `reply_to_ticket` names none, so
 its answer says which it was (`state`, `next_step`).
 
+The same rule says who asks the client to try a version (`docs/solutions.md`). The client's answer is never given by an agent.
+
 ## Taking a ticket
 
 The autonomy of an agent says which tickets it may take for itself. An administrator sets it, and changes it at any time.

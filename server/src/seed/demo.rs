@@ -1173,6 +1173,7 @@ async fn write_tickets(
                     body: CLAUDE_DRAFT.to_owned(),
                     visibility: Some(MessageVisibility::Public),
                     draft: Some(true),
+                    solution: None,
                 },
                 draft_at,
             )
@@ -1194,6 +1195,7 @@ async fn write_tickets(
                     body: CLAUDE_NOTE.to_owned(),
                     visibility: Some(MessageVisibility::Internal),
                     draft: None,
+                    solution: None,
                 },
                 note_at,
             )
@@ -1280,6 +1282,7 @@ async fn progress_thread(
             body: FOLLOW_UPS[index % FOLLOW_UPS.len()].to_owned(),
             visibility: None,
             draft: None,
+            solution: None,
         },
         follow_at,
     )
@@ -1307,6 +1310,7 @@ async fn public_reply(
             body: body.to_owned(),
             visibility: Some(MessageVisibility::Public),
             draft: None,
+            solution: None,
         },
         at,
     )
@@ -1330,6 +1334,7 @@ async fn internal_note(
             body: NOTES[index % NOTES.len()].to_owned(),
             visibility: Some(MessageVisibility::Internal),
             draft: None,
+            solution: None,
         },
         at,
     )

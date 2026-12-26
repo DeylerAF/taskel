@@ -460,6 +460,10 @@ pub struct ReplyToTicketArgs {
     pub key: String,
     /// The text of the reply: 1 to 20 000 characters after trimming.
     pub body: String,
+    /// The finished version the client is asked to try, such as a commit or v1.4.2. Leave it out of any other reply.
+    pub version: Option<String>,
+    /// The http or https address where the client can try that version. It needs version.
+    pub test_url: Option<String>,
 }
 
 /// Arguments of `create_task_from_ticket`.

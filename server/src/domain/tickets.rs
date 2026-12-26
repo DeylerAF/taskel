@@ -29,6 +29,7 @@ use crate::{
             self, ClientMessageDto, ClientMessageList, MessageListAnswer, TicketMessageDto,
             TicketMessageList,
         },
+        ticket_solutions::{self, SolutionDto},
         validation,
     },
     error::AppError,
@@ -279,6 +280,8 @@ pub struct TicketDetailDto {
     pub messages_truncated: bool,
     /// Every draft of the ticket, oldest first. Drafts are staff only until a staff member sends them.
     pub drafts: Vec<TicketMessageDto>,
+    /// The version that waits for the client's answer or got it (docs/solutions.md), until the ticket ends or a newer one is sent.
+    pub solution: Option<SolutionDto>,
     pub attachments: Vec<AttachmentDto>,
     pub linked_tasks: Vec<LinkedTaskDto>,
     /// The minutes logged on the linked tasks, in all.
@@ -323,6 +326,10 @@ pub struct ClientTicketDetailDto {
     pub messages_total: i64,
     /// True when `messages` leaves some public messages out.
     pub messages_truncated: bool,
+    /// The version that waits for an answer or got it (docs/solutions.md), until the ticket ends or a newer one is sent.
+    pub solution: Option<SolutionDto>,
+    /// True when the caller may answer `solution` now.
+    pub can_answer_solution: bool,
     pub attachments: Vec<ClientAttachmentDto>,
 }
 
@@ -604,7 +611,8 @@ pub struct TicketFilter {
 /// It is also unread when a message the user may see was sent by someone else after the user's read mark. Staff see every
 /// sent message; a client user sees public ones only, so a draft or an internal note never makes a client's ticket unread.
 /// A file counts the same way (milestone M3-B): a file uploaded by someone else after the mark, which the user may see, that
-/// is a file on the ticket itself or on a public sent message for a client, and any file for staff.
+/// is a file on the ticket itself or on a public sent message for a client, and any file for staff. So does the answer that
+/// someone else gave to a solution (docs/solutions.md).
 pub(crate) const UNREAD: &str = "(NOT EXISTS (SELECT 1 FROM ticket_reads rd WHERE rd.ticket_id = t.id AND rd.user_id = $1) \
      OR EXISTS (SELECT 1 FROM ticket_reads rd JOIN ticket_messages m ON m.ticket_id = rd.ticket_id \
          WHERE rd.ticket_id = t.id AND rd.user_id = $1 AND m.state = 'sent' \
@@ -614,7 +622,11 @@ pub(crate) const UNREAD: &str = "(NOT EXISTS (SELECT 1 FROM ticket_reads rd WHER
          WHERE rd.ticket_id = t.id AND rd.user_id = $1 \
            AND ($2::bool OR a.message_id IS NULL OR EXISTS (SELECT 1 FROM ticket_messages vm \
                 WHERE vm.id = a.message_id AND vm.state = 'sent' AND vm.visibility = 'public')) \
-           AND a.uploader_id IS DISTINCT FROM $1 AND a.created_at > rd.last_read_at))";
+           AND a.uploader_id IS DISTINCT FROM $1 AND a.created_at > rd.last_read_at) \
+     OR EXISTS (SELECT 1 FROM ticket_reads rd JOIN ticket_messages m ON m.ticket_id = rd.ticket_id \
+         JOIN ticket_solutions so ON so.message_id = m.id \
+         WHERE rd.ticket_id = t.id AND rd.user_id = $1 \
+           AND so.answered_by IS DISTINCT FROM $1 AND so.answered_at > rd.last_read_at))";
 
 /// The WHERE of the ticket lists, with one bind per filter, `$1` to `$12`. Each filter is optional: a NULL or an empty bind
 /// matches every row. `$3` confines a client user to its client; for staff it is the client filter. `$12` is true for an
@@ -719,6 +731,7 @@ pub struct CurrentTicket {
     pub environment: String,
     pub status: TicketStatus,
     pub priority: TicketPriority,
+    pub reporter_id: Option<Uuid>,
     pub assignee_id: Option<Uuid>,
     pub first_response_at: Option<DateTime<Utc>>,
     pub resolved_at: Option<DateTime<Utc>>,
@@ -740,7 +753,7 @@ pub async fn lock_visible(
     let current = sqlx::query_as::<_, CurrentTicket>(
         "SELECT t.id, t.number, t.client_id, t.project_id, p.key AS project_key, t.kind, t.title, t.description, \
                 t.steps_to_reproduce, t.expected_behavior, t.actual_behavior, t.environment, t.status, t.priority, \
-                t.assignee_id, t.first_response_at, t.resolved_at, t.closed_at, t.updated_at, c.ai_enabled \
+                t.reporter_id, t.assignee_id, t.first_response_at, t.resolved_at, t.closed_at, t.updated_at, c.ai_enabled \
          FROM tickets t JOIN clients c ON c.id = t.client_id LEFT JOIN projects p ON p.id = t.project_id AND p.client_id = t.client_id \
          WHERE t.number = $1 AND ($2::uuid IS NULL OR t.client_id = $2) \
          FOR NO KEY UPDATE OF t",
@@ -804,6 +817,7 @@ async fn staff_detail(
     let (messages, messages_total) =
         ticket_messages::sent_for_staff(conn, id, None, DETAIL_MESSAGES).await?;
     let drafts = ticket_messages::drafts_for_staff(conn, id).await?;
+    let solution = ticket_solutions::current(conn, id).await?;
     let attachments = attachments::for_staff(conn, id).await?;
     let linked_tasks = linked_tasks(conn, id).await?;
     let logged_minutes = linked_tasks.iter().map(|task| task.logged_minutes).sum();
@@ -818,6 +832,7 @@ async fn staff_detail(
         messages,
         messages_total,
         drafts,
+        solution,
         attachments,
         linked_tasks,
         logged_minutes,
@@ -850,6 +865,8 @@ struct ClientDetailRow {
     priority: TicketPriority,
     project_key: Option<String>,
     project_name: Option<String>,
+    client_id: Uuid,
+    reporter_id: Option<Uuid>,
     reporter_name: Option<String>,
     unread: bool,
     created_at: DateTime<Utc>,
@@ -864,7 +881,7 @@ async fn client_detail(
     let row = sqlx::query_as::<_, ClientDetailRow>(AssertSqlSafe(format!(
         "SELECT 'TK-' || t.number::text AS key, t.kind, t.title, t.description, t.steps_to_reproduce, \
          t.expected_behavior, t.actual_behavior, t.environment, t.status, t.priority, p.key AS project_key, \
-         p.name AS project_name, r.name AS reporter_name, ({unread}) AS unread, t.created_at, t.updated_at \
+         p.name AS project_name, t.client_id, t.reporter_id, r.name AS reporter_name, ({unread}) AS unread, t.created_at, t.updated_at \
          FROM tickets t \
          LEFT JOIN projects p ON p.id = t.project_id AND p.client_id = t.client_id \
          LEFT JOIN users r ON r.id = t.reporter_id \
@@ -881,6 +898,11 @@ async fn client_detail(
     let (messages, messages_total) =
         ticket_messages::public_for_client(conn, id, None, DETAIL_MESSAGES).await?;
     let attachments = attachments::for_client(conn, id).await?;
+    let solution = ticket_solutions::current(conn, id).await?;
+    let can_answer_solution = solution
+        .as_ref()
+        .is_some_and(|solution| solution.verdict.is_none())
+        && ticket_solutions::may_answer(actor, row.client_id, row.reporter_id);
     Ok(ClientTicketDetailDto {
         key: row.key,
         kind: row.kind,
@@ -901,6 +923,8 @@ async fn client_detail(
         messages_truncated: messages_total > DETAIL_MESSAGES,
         messages,
         messages_total,
+        solution,
+        can_answer_solution,
         attachments,
     })
 }
@@ -1727,6 +1751,9 @@ pub async fn update(
         .bind(updated_at)
         .execute(&mut *tx)
         .await?;
+        if status != current.status && !status.is_open() {
+            ticket_solutions::settle(&mut tx, current.id, now).await?;
+        }
         let mut data = changes.into_data();
         data["key"] = json!(key_of(current.number));
         activity::record(
