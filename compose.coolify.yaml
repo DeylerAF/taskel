@@ -35,6 +35,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Public resolvers: the host's own may answer with a private address (Tailscale does, for its machines), and a webhook to
+    # such a name is refused. `db` is still found: Docker answers for the service's own names.
+    dns:
+      - 1.1.1.1
+      - 1.0.0.1
     environment:
       DATABASE_URL: postgres://qdesk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD on the service}@db:5432/taskel
       TASKEL_PUBLIC_URL: ${TASKEL_PUBLIC_URL:?set TASKEL_PUBLIC_URL on the service}
