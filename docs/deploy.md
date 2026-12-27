@@ -143,6 +143,8 @@ public traffic to Coolify's Traefik on the host's loopback, and Traefik forwards
   again.
 - **The assistant's stream passes.** The compression middleware that Coolify adds (`gzip-sse`) leaves `text/event-stream` alone,
   and the server sends a keep-alive every 15 seconds.
+- **Names are looked up at 1.1.1.1**, not at the host's resolver. On a host with Tailscale, that one answers with the private address
+  of its machines, so a webhook to a public Tailscale Funnel address would be refused as private.
 - **X-Forwarded-For is not read here.** The server sees Traefik's address on the Docker network, not a loopback address, so the OAuth
   limits count every request that comes through the tunnel as one source, as in the container section above.
 - **The first administrator**, on the host: `docker exec -i app-<service uuid> taskel-server create-admin --email <address>
