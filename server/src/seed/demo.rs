@@ -780,6 +780,7 @@ async fn fill_work(
                 name: project.name.to_owned(),
                 description: Some(project.description.to_owned()),
                 client_id: project.client.map(|index| team.clients[index]),
+                lead_id: Some(jane.user_id),
             },
             clock.at(-45, 9, 0),
         )

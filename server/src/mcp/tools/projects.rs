@@ -36,6 +36,8 @@ struct ProjectRow {
     description_truncated: bool,
     client_id: Option<Uuid>,
     client_name: Option<String>,
+    lead_id: Option<Uuid>,
+    lead_name: Option<String>,
     is_archived: bool,
     open_tasks: i64,
 }
@@ -43,7 +45,7 @@ struct ProjectRow {
 #[tool_router(router = projects_router, vis = "pub(crate)")]
 impl TaskelMcp {
     #[tool(
-        description = "Projects, by key, with their client and their open task count. Archived projects take no new tasks \
+        description = "Projects, by key, with their client, the person in charge (lead) and their open task count. Archived projects take no new tasks \
                        or time; is_archived says which they are. A description is cut to 500 characters in a row, and \
                        description_truncated says so.",
         annotations(
@@ -126,6 +128,8 @@ async fn projects_answer(
                     description_truncated: project.description_truncated,
                     client_id: project.client_id,
                     client_name: project.client_name,
+                    lead_id: project.lead_id,
+                    lead_name: project.lead_name,
                     is_archived: project.is_archived,
                     open_tasks: project.open_tasks,
                 },

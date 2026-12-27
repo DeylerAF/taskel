@@ -437,7 +437,8 @@ pub struct UpdateTicketArgs {
     pub project: Option<String>,
     /// true clears the project. Do not send it with project.
     pub clear_project: Option<bool>,
-    /// "me" for the caller, "none" to leave the ticket unassigned, or the id of a team member.
+    /// "me" for the caller, "lead" for the person in charge of the ticket's project, "none" to leave the ticket unassigned,
+    /// or the id of a team member.
     pub assignee: Option<String>,
 }
 

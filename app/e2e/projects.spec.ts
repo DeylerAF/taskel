@@ -47,3 +47,28 @@ test('the edit dialog of a long description holds the whole text and keeps it on
     `${description} Nota añadida.`,
   );
 });
+
+test('a person is put in charge of a project from its page', async ({ page, request }) => {
+  const key = randomProjectKey();
+  const token = await apiSignIn(request, SEED.admin.email, seedPassword());
+  const created = await request.post('/api/v1/projects', {
+    data: { key, name: `Proyecto con encargado ${uniqueSuffix()}` },
+    headers: bearer(token),
+  });
+  expect(created.status(), 'create the project').toBe(201);
+  const people = await request.get('/api/v1/users?kind=staff&active=true&agent=false', {
+    headers: bearer(token),
+  });
+  const person = ((await people.json()) as { items: { id: string; name: string }[] }).items[0]!;
+
+  await signIn(page, SEED.admin.email, seedPassword());
+  await page.goto(`/projects/view/?key=${key}`);
+  await expect(page.getByText('Persona encargada: Nadie', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Editar proyecto', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Editar proyecto', exact: true });
+  await dialog.getByLabel('Persona encargada', { exact: true }).click();
+  await page.getByRole('option', { name: person.name, exact: true }).click();
+  await dialog.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(`Persona encargada: ${person.name}`, { exact: true })).toBeVisible();
+});

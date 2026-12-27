@@ -5,4 +5,8 @@
  * description is cut to 500 characters and `description_truncated` says so; a single read answers the whole text, so
  * its flag is false.
  */
-export type ProjectDto = { id: string, key: string, name: string, description: string, description_truncated: boolean, client_id: string | null, client_name: string | null, is_archived: boolean, open_tasks: number, created_at: string, };
+export type ProjectDto = { id: string, key: string, name: string, description: string, description_truncated: boolean, client_id: string | null, client_name: string | null, 
+/**
+ * The person in charge: who an agent hands a ticket of the project to (docs/agents.md).
+ */
+lead_id: string | null, lead_name: string | null, is_archived: boolean, open_tasks: number, created_at: string, };

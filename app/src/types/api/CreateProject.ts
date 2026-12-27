@@ -3,4 +3,8 @@
 /**
  * Body of `POST /projects`. A project without a client is internal. Unknown fields are refused.
  */
-export type CreateProject = { key: string, name: string, description?: string | null, client_id?: string | null, };
+export type CreateProject = { key: string, name: string, description?: string | null, client_id?: string | null, 
+/**
+ * The person in charge: an active person of the team, never an agent.
+ */
+lead_id?: string | null, };

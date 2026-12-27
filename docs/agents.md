@@ -40,6 +40,14 @@ Whatever its autonomy, an agent never takes a ticket that someone else holds, an
 hold. On a ticket it holds it may hand it to anyone (a person of the team, to escalate) or back to nobody. People assign as before,
 agents included. A refusal is `validation` on `assignee_id`.
 
+### The person in charge of a project
+
+A project may name one person in charge (`projects.lead_id`, migration 0018): an active person of the team, never an agent
+(`validation` on `lead_id`). Any staff member chooses them when they create or edit the project, and the project's page shows who it
+is. An agent that finished with a ticket hands it to them with `update_ticket` and `assignee: "lead"`, without knowing who they are.
+A ticket with no project, or a project with nobody in charge, is `validation` on `assignee`. Someone who leaves the team stays named
+until another person is chosen, and a ticket is refused for them as for any inactive account.
+
 ## Administration
 
 Settings → Administration → Agents, for administrators with a session (any other caller is `forbidden`):

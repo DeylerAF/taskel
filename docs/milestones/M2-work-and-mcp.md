@@ -117,8 +117,8 @@ create index mcp_calls_user_idx on mcp_calls (user_id, at desc);
 
 | Method and path | Body or filters → response |
 |---|---|
-| `GET /projects`, `POST /projects` | filters `q`, `client_id`, `archived` → list of `ProjectDto`; `{key, name, description?, client_id?}` |
-| `GET /projects/{key}`, `PATCH /projects/{key}` | `{name?, description?, client_id?, is_archived?}` → `ProjectDto` |
+| `GET /projects`, `POST /projects` | filters `q`, `client_id`, `archived` → list of `ProjectDto`; `{key, name, description?, client_id?, lead_id?}` |
+| `GET /projects/{key}`, `PATCH /projects/{key}` | `{name?, description?, client_id?, lead_id?, is_archived?}` → `ProjectDto` |
 | `GET /tasks`, `POST /tasks` | filters `project`, `status` (repeatable), `assignee` (`me`, `none` or a user id), `priority`, `kind`, `q`, `due_before`, `updated_since`, `sort` → list of `TaskDto`; `{project, title, description?, status?, priority?, kind?, assignee_id?, estimate_minutes?, due_date?}` |
 | `GET /tasks/{key}`, `PATCH /tasks/{key}` | → `TaskDetailDto` (task, comments, time summary); any field of create except `project` |
 | `POST /tasks/{key}/comments` | `{body}` → `TaskCommentDto` |
@@ -127,7 +127,8 @@ create index mcp_calls_user_idx on mcp_calls (user_id, at desc);
 | `PATCH /time-entries/{id}`, `DELETE /time-entries/{id}` | `{task?, date?, minutes?, start_time?, note?, billable?}` (a running entry: only `task`, `note`, `billable`); 204 |
 | `GET /activity` (exists) | add filters `via` and `entity_key` (a task key) |
 
-`ProjectDto {id, key, name, description, client_id, client_name, is_archived, open_tasks, created_at}`;
+`ProjectDto {id, key, name, description, client_id, client_name, lead_id, lead_name,
+is_archived, open_tasks, created_at}`;
 `TaskDto {id, key, project_key, project_name, number, title, status, priority, kind, assignee_id, assignee_name,
 reporter_id, reporter_name, estimate_minutes, logged_minutes, due_date, completed_at, created_at, updated_at}`;
 `TaskDetailDto` adds `description`, `comments`, and `time {logged_minutes, entries_count, running_users}`;

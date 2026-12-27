@@ -1222,6 +1222,7 @@ async fn seed_work(
                 name: project.name.to_owned(),
                 description: project.description.to_owned(),
                 client_id,
+                lead_id: None,
                 created_by: Some(admin),
             },
             now,

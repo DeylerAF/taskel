@@ -73,6 +73,9 @@ export function ProjectView({ projectKey }: { projectKey: string }) {
         }
       />
 
+      <p className="text-sm text-muted-foreground">
+        {t('projects.lead')}: {current.lead_name ?? t('projects.leadNone')}
+      </p>
       {current.is_archived ? (
         <p className="text-sm text-muted-foreground">{t('projects.archivedNotice')}</p>
       ) : null}

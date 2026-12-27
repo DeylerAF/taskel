@@ -624,3 +624,78 @@ async fn a_project_that_tickets_of_another_client_use_cannot_change_its_client(p
     assert_eq!(free.status, StatusCode::OK, "{}", free.text());
     assert_eq!(free.json()["client_id"], globex.to_string());
 }
+
+/// Creates a project with `body` and answers the reply.
+async fn patch_web(app: &axum::Router, token: &str, body: Value) -> crate::common::Reply {
+    work::call(
+        app,
+        "PATCH",
+        "/api/v1/projects/WEB",
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_project_has_a_person_in_charge_and_never_an_agent(pool: PgPool) {
+    let admin = seed::staff(&pool, "admin@taskel.test", UserRole::Admin).await;
+    let mia = seed::staff(&pool, "mia@taskel.test", UserRole::Member).await;
+    let token = seed::session_for(&pool, admin).await;
+    let acme = seed::client(&pool, "Acme", "acme").await;
+    let client = seed::client_user(&pool, acme, "ana@acme.test", UserRole::ClientUser).await;
+    let app = app(pool.clone());
+    let agent = work::call(
+        &app,
+        "POST",
+        "/api/v1/admin/agents",
+        Some(&token),
+        Some(json!({ "name": "Ticket agent", "autonomy": "all" })),
+    )
+    .await
+    .json()["agent"]["id"]
+        .clone();
+
+    let created = work::call(
+        &app,
+        "POST",
+        "/api/v1/projects",
+        Some(&token),
+        Some(json!({ "key": "WEB", "name": "Website", "lead_id": mia })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
+    assert_eq!(created.json()["lead_id"], json!(mia));
+    assert!(created.json()["lead_name"].is_string());
+
+    for nobody in [agent, json!(client), json!(Uuid::now_v7())] {
+        let refused = patch_web(&app, &token, json!({ "lead_id": nobody })).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            refused.text()
+        );
+        assert!(refused.text().contains("lead_id"), "{}", refused.text());
+    }
+
+    // Someone who leaves the team stays named until a person chooses another, and other edits still work.
+    sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+        .bind(mia)
+        .execute(&pool)
+        .await
+        .expect("turned off");
+    let renamed = patch_web(&app, &token, json!({ "name": "Site", "lead_id": mia })).await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.text());
+    assert_eq!(renamed.json()["lead_id"], json!(mia));
+
+    let cleared = patch_web(&app, &token, json!({ "lead_id": null })).await;
+    assert_eq!(cleared.json()["lead_id"], Value::Null);
+    let logged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM activity WHERE action = 'project.updated' AND data::text LIKE '%lead_id%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the count");
+    assert_eq!(logged, 1, "only the change of the person is logged");
+}
