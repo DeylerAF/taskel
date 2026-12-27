@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useClients } from '@/hooks/use-clients';
+import { useUsers } from '@/hooks/use-users';
 import { useCreateProject, useUpdateProject } from '@/hooks/use-projects';
 import { errorMessageKey, errorMessageKeyWith } from '@/lib/api/errors';
 import { useT } from '@/lib/i18n/i18n-provider';
@@ -36,6 +37,9 @@ import type { CreateProject, ProjectDto, UpdateProject } from '@/types/api';
 
 /** The internal project's value in the client select (a project without a client). */
 const INTERNAL = 'internal';
+
+/** The value of a project with nobody in charge in the person select. */
+const NOBODY = 'nobody';
 
 interface ProjectDialogProps {
   open: boolean;
@@ -71,6 +75,10 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
   const create = useCreateProject();
   const update = useUpdateProject();
   const clients = useClients({ limit: 200 });
+  // People only: an agent hands its tickets to the person in charge, so it cannot be one (docs/agents.md).
+  const people = useUsers({ kind: 'staff', active: true, agent: false, limit: 200 });
+  const choices = people.data?.items ?? [];
+  const leadListed = choices.some((person) => person.id === project?.lead_id);
 
   const schema = useMemo(
     () =>
@@ -84,6 +92,7 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
         name: boundedText(1, 120, t('validation.nameLength')),
         description: z.string(),
         client: z.string(),
+        lead: z.string(),
         archived: z.boolean(),
       }),
     [t],
@@ -96,6 +105,7 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
       name: project?.name ?? '',
       description: project?.description ?? '',
       client: project?.client_id ?? INTERNAL,
+      lead: project?.lead_id ?? NOBODY,
       archived: project?.is_archived ?? false,
     },
   });
@@ -104,12 +114,14 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
 
   const onSubmit = form.handleSubmit((values) => {
     const clientId = values.client === INTERNAL ? null : values.client;
+    const leadId = values.lead === NOBODY ? null : values.lead;
     if (project === null) {
       const body: CreateProject = {
         key: values.key.trim().toUpperCase(),
         name: values.name,
         description: values.description,
         client_id: clientId,
+        lead_id: leadId,
       };
       create.mutate(body, {
         onSuccess: (created) => {
@@ -132,6 +144,9 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
     }
     if (clientId !== project.client_id) {
       body.client_id = clientId;
+    }
+    if (leadId !== project.lead_id) {
+      body.lead_id = leadId;
     }
     if (values.archived !== project.is_archived) {
       body.is_archived = values.archived;
@@ -220,6 +235,38 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
                 ))}
               </SelectContent>
             </Select>
+          </div>
+        )}
+      />
+      <Controller
+        control={form.control}
+        name="lead"
+        render={({ field }) => (
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="project-lead">{t('projects.lead')}</Label>
+            <Select value={field.value} onValueChange={field.onChange}>
+              <SelectTrigger
+                id="project-lead"
+                className="w-full"
+                aria-describedby="project-lead-hint"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NOBODY}>{t('projects.leadNone')}</SelectItem>
+                {project?.lead_id && !leadListed ? (
+                  <SelectItem value={project.lead_id}>{project.lead_name}</SelectItem>
+                ) : null}
+                {choices.map((person) => (
+                  <SelectItem key={person.id} value={person.id}>
+                    {person.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p id="project-lead-hint" className="text-xs text-muted-foreground">
+              {t('projects.leadHint')}
+            </p>
           </div>
         )}
       />

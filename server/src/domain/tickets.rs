@@ -1550,6 +1550,50 @@ pub fn agent_may_assign(
     }
 }
 
+/// The person in charge of the project of a ticket, for a caller that hands the ticket to them without knowing who they are
+/// (docs/agents.md). `project` is the change the same call makes: the new project counts, not the one the ticket had. Staff
+/// only. A ticket with no project and a project with nobody in charge are `validation` on `assignee`.
+pub async fn project_lead(
+    db: &PgPool,
+    actor: &Actor,
+    raw_key: &str,
+    project: &Clearable<String>,
+) -> Result<Uuid, AppError> {
+    actor.require_staff()?;
+    let mut conn = db.acquire().await?;
+    let id = resolve(&mut conn, actor, raw_key).await?;
+    let key = match project {
+        Clearable::Keep => {
+            sqlx::query_scalar(
+                "SELECT p.key FROM tickets t JOIN projects p ON p.id = t.project_id AND p.client_id = t.client_id \
+                 WHERE t.id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+        }
+        Clearable::Clear => None,
+        Clearable::Set(raw) => Some(projects::normalise_key(raw)?),
+    }
+    .ok_or_else(|| {
+        AppError::field(
+            "assignee",
+            "The ticket has no project, so nobody is in charge of it. Choose a project first, or name a team member.",
+        )
+    })?;
+    let lead: Option<Uuid> = sqlx::query_scalar("SELECT lead_id FROM projects WHERE key = $1")
+        .bind(&key)
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
+    lead.ok_or_else(|| {
+        AppError::field(
+            "assignee",
+            "The project has nobody in charge. A person chooses them when they edit the project.",
+        )
+    })
+}
+
 /// Edits a ticket. Staff change any field of `UpdateTicket`; a client user may only close the ticket.
 ///
 /// The order is: the ticket is visible (`not_found`), a client user names only `status: closed` (`forbidden`), the values

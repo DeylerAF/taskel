@@ -37,6 +37,9 @@ pub struct ProjectDto {
     pub description_truncated: bool,
     pub client_id: Option<Uuid>,
     pub client_name: Option<String>,
+    /// The person in charge: who an agent hands a ticket of the project to (docs/agents.md).
+    pub lead_id: Option<Uuid>,
+    pub lead_name: Option<String>,
     pub is_archived: bool,
     pub open_tasks: i64,
     pub created_at: DateTime<Utc>,
@@ -53,9 +56,12 @@ pub struct CreateProject {
     pub description: Option<String>,
     #[ts(optional = nullable)]
     pub client_id: Option<Uuid>,
+    /// The person in charge: an active person of the team, never an agent.
+    #[ts(optional = nullable)]
+    pub lead_id: Option<Uuid>,
 }
 
-/// Body of `PATCH /projects/{key}`. The key never changes. `client_id` is cleared with `null`. Unknown fields are refused.
+/// Body of `PATCH /projects/{key}`. The key never changes. `client_id` and `lead_id` are cleared with `null`. Unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -67,6 +73,9 @@ pub struct UpdateProject {
     #[serde(default)]
     #[ts(optional, type = "string | null")]
     pub client_id: Clearable<Uuid>,
+    #[serde(default)]
+    #[ts(optional, type = "string | null")]
+    pub lead_id: Clearable<Uuid>,
     #[ts(optional = nullable)]
     pub is_archived: Option<bool>,
 }
@@ -96,6 +105,7 @@ pub struct NewProject {
     pub name: String,
     pub description: String,
     pub client_id: Option<Uuid>,
+    pub lead_id: Option<Uuid>,
     pub created_by: Option<Uuid>,
 }
 
@@ -141,6 +151,8 @@ struct ProjectRow {
     description_truncated: bool,
     client_id: Option<Uuid>,
     client_name: Option<String>,
+    lead_id: Option<Uuid>,
+    lead_name: Option<String>,
     is_archived: bool,
     open_tasks: i64,
     created_at: DateTime<Utc>,
@@ -156,6 +168,8 @@ impl From<ProjectRow> for ProjectDto {
             description_truncated: row.description_truncated,
             client_id: row.client_id,
             client_name: row.client_name,
+            lead_id: row.lead_id,
+            lead_name: row.lead_name,
             is_archived: row.is_archived,
             open_tasks: row.open_tasks,
             created_at: row.created_at,
@@ -167,10 +181,10 @@ impl From<ProjectRow> for ProjectDto {
 pub async fn find(conn: &mut PgConnection, key: &str) -> Result<Option<ProjectDto>, AppError> {
     let row = sqlx::query_as::<_, ProjectRow>(
         "SELECT p.id, p.key, p.name, p.description, false AS description_truncated, p.client_id, c.name AS client_name, \
-                p.is_archived, \
+                p.lead_id, l.name AS lead_name, p.is_archived, \
                 (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.status NOT IN ('done', 'canceled')) AS open_tasks, \
                 p.created_at \
-         FROM projects p LEFT JOIN clients c ON c.id = p.client_id \
+         FROM projects p LEFT JOIN clients c ON c.id = p.client_id LEFT JOIN users l ON l.id = p.lead_id \
          WHERE p.key = $1",
     )
     .bind(key)
@@ -188,21 +202,40 @@ pub async fn insert(
 ) -> Result<Uuid, AppError> {
     let id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO projects (id, key, name, description, client_id, is_archived, next_task_number, created_by, \
+        "INSERT INTO projects (id, key, name, description, client_id, lead_id, is_archived, next_task_number, created_by, \
                                created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, false, 1, $6, $7, $7)",
+         VALUES ($1, $2, $3, $4, $5, $6, false, 1, $7, $8, $8)",
     )
     .bind(id)
     .bind(&new.key)
     .bind(&new.name)
     .bind(&new.description)
     .bind(new.client_id)
+    .bind(new.lead_id)
     .bind(new.created_by)
     .bind(now)
     .execute(conn)
     .await
     .map_err(|err| unique_violation(err, "A project with this key already exists."))?;
     Ok(id)
+}
+
+/// The person in charge of a project must be an active person of the team. An agent is none: it hands its tickets to them.
+async fn ensure_lead(conn: &mut PgConnection, user_id: Uuid) -> Result<(), AppError> {
+    let may_lead: Option<bool> = sqlx::query_scalar(
+        "SELECT kind = 'staff' AND is_active AND agent_autonomy IS NULL FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(conn)
+    .await?;
+    if may_lead == Some(true) {
+        Ok(())
+    } else {
+        Err(AppError::field(
+            "lead_id",
+            "Choose an active person of the team. An agent cannot be in charge of a project.",
+        ))
+    }
 }
 
 /// Lists projects, ordered by key, one page at a time. Staff only: a client user gets `forbidden`.
@@ -227,10 +260,11 @@ pub async fn list(
     .await?;
     let rows = sqlx::query_as::<_, ProjectRow>(
         "SELECT p.id, p.key, p.name, LEFT(p.description, $6) AS description, \
-                length(p.description) > $6 AS description_truncated, p.client_id, c.name AS client_name, p.is_archived, \
+                length(p.description) > $6 AS description_truncated, p.client_id, c.name AS client_name, \
+                p.lead_id, l.name AS lead_name, p.is_archived, \
                 (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND t.status NOT IN ('done', 'canceled')) AS open_tasks, \
                 p.created_at \
-         FROM projects p LEFT JOIN clients c ON c.id = p.client_id \
+         FROM projects p LEFT JOIN clients c ON c.id = p.client_id LEFT JOIN users l ON l.id = p.lead_id \
          WHERE ($1::text IS NULL OR p.name ILIKE $1 OR p.key ILIKE $1) \
            AND ($2::uuid IS NULL OR p.client_id = $2) \
            AND ($3::bool IS NULL OR p.is_archived = $3) \
@@ -277,6 +311,9 @@ pub async fn create(
     {
         return Err(AppError::field("client_id", "Choose an existing client."));
     }
+    if let Some(lead_id) = input.lead_id {
+        ensure_lead(&mut tx, lead_id).await?;
+    }
     let id = insert(
         &mut tx,
         &NewProject {
@@ -284,6 +321,7 @@ pub async fn create(
             name,
             description,
             client_id: input.client_id,
+            lead_id: input.lead_id,
             created_by: Some(actor.user_id),
         },
         now,
@@ -310,7 +348,7 @@ pub async fn create(
     Ok(project)
 }
 
-/// Edits a project: its name, description, client (`null` makes it internal), and whether it is archived. Staff only.
+/// Edits a project: its name, description, client (`null` makes it internal), person in charge, and whether it is archived. Staff only.
 /// Only the fields that really change are written, and then `project.updated` records each one with its old and new value.
 pub async fn update(
     db: &PgPool,
@@ -345,9 +383,16 @@ pub async fn update(
         return Err(AppError::field("client_id", "Choose an existing client."));
     }
 
+    if let Clearable::Set(lead_id) = input.lead_id
+        && Some(lead_id) != current.lead_id
+    {
+        ensure_lead(&mut tx, lead_id).await?;
+    }
+
     let next_name = name.unwrap_or_else(|| current.name.clone());
     let next_description = description.unwrap_or_else(|| current.description.clone());
     let next_client = input.client_id.apply(current.client_id);
+    let next_lead = input.lead_id.apply(current.lead_id);
     let next_archived = input.is_archived.unwrap_or(current.is_archived);
 
     let mut changes = Changes::default();
@@ -363,6 +408,9 @@ pub async fn update(
     }
     if next_client != current.client_id {
         changes.record("client_id", json!(current.client_id), json!(next_client));
+    }
+    if next_lead != current.lead_id {
+        changes.record("lead_id", json!(current.lead_id), json!(next_lead));
     }
     if next_archived != current.is_archived {
         changes.record(
@@ -389,13 +437,14 @@ pub async fn update(
     }
     if !changes.is_empty() {
         sqlx::query(
-            "UPDATE projects SET name = $2, description = $3, client_id = $4, is_archived = $5, updated_at = $6 \
+            "UPDATE projects SET name = $2, description = $3, client_id = $4, lead_id = $5, is_archived = $6, updated_at = $7 \
              WHERE id = $1",
         )
         .bind(current.id)
         .bind(&next_name)
         .bind(&next_description)
         .bind(next_client)
+        .bind(next_lead)
         .bind(next_archived)
         .bind(now)
         .execute(&mut *tx)

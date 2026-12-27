@@ -194,8 +194,8 @@ impl TaskelMcp {
         description = "Changes a ticket's status, priority, kind, project or assignee; only the fields that are sent change. The \
                        title and the text that clients wrote cannot be changed here, and a call that names one is refused. A \
                        cleared project is named by clear_project, an unassigned ticket by assignee none. An agent takes a ticket \
-                       that nobody holds with assignee me, if its autonomy lets it, and hands a ticket it holds to a person or \
-                       back to nobody; it never takes a ticket that someone else holds.",
+                       that nobody holds with assignee me, if its autonomy lets it, and hands a ticket it holds to a person (assignee \
+                       lead is the person in charge of its project) or back to nobody; it never takes a ticket that someone else holds.",
         annotations(
             title = "Update ticket",
             read_only_hint = false,
@@ -358,6 +358,9 @@ async fn update_answer(
     let project = clearable("project", args.project, args.clear_project)?;
     let assignee_id = match args.assignee.as_deref() {
         None => Clearable::Keep,
+        Some(raw) if raw.trim() == "lead" => {
+            Clearable::Set(tickets::project_lead(db, caller, &args.key, &project).await?)
+        }
         Some(raw) => match assignee(raw, caller)? {
             Some(user) => Clearable::Set(user),
             None => Clearable::Clear,

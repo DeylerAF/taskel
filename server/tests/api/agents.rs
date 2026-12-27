@@ -493,3 +493,49 @@ async fn the_reply_tool_publishes_only_for_the_holding_agent(pool: PgPool) {
         .expect("the ticket");
     assert_eq!(holder.map(|id| id.to_string()), Some(agent_id));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_hands_its_ticket_to_the_person_in_charge_of_the_project(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (_, agent) = world.agent("all").await;
+    let update = |args: Value| {
+        let mut args = args;
+        args["key"] = json!(world.key);
+        mcp::call(&world.app, &agent, "update_ticket", args)
+    };
+    let result = update(json!({ "assignee": "me" })).await;
+    assert!(!mcp::failed(&result), "{result}");
+
+    let result = update(json!({ "assignee": "lead" })).await;
+    assert!(mcp::failed(&result), "{result}");
+    assert!(result.to_string().contains("no project"), "{result}");
+
+    work::project(&world.app, &world.admin, "WEB", Some(world.client_id)).await;
+    let result = update(json!({ "project": "WEB", "assignee": "lead" })).await;
+    assert!(mcp::failed(&result), "{result}");
+    assert!(result.to_string().contains("nobody in charge"), "{result}");
+
+    let reply = world
+        .call(
+            "PATCH",
+            "/api/v1/projects/WEB",
+            &world.admin,
+            Some(json!({ "lead_id": world.member_id })),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let result = update(json!({ "project": "WEB" })).await;
+    assert!(!mcp::failed(&result), "{result}");
+    let result = update(json!({ "assignee": "lead" })).await;
+    assert!(!mcp::failed(&result), "{result}");
+    let holder: Option<Uuid> = sqlx::query_scalar("SELECT assignee_id FROM tickets WHERE id = $1")
+        .bind(tickets::id_of(&world.pool, &world.key).await)
+        .fetch_one(&world.pool)
+        .await
+        .expect("the ticket");
+    assert_eq!(holder, Some(world.member_id));
+
+    // It gave the ticket away, so it no longer decides who holds it.
+    let result = update(json!({ "assignee": "none" })).await;
+    assert!(mcp::failed(&result), "{result}");
+}
