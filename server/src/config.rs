@@ -52,6 +52,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Exported web app served at `/`, when set.
     pub static_dir: Option<PathBuf>,
+    /// The commit this build was made from (`TASKEL_COMMIT`), which `/healthz` shows. The image on GitHub sets it.
+    pub commit: Option<String>,
     /// The operator's file of pinned OAuth clients (`TASKEL_OAUTH_CLIENTS_FILE`), read at start (milestone M5-A). Unset: every client
     /// is fetched, and none is pinned.
     pub oauth_clients_file: Option<PathBuf>,
@@ -222,6 +224,7 @@ impl Config {
             cors_origins,
             data_dir: PathBuf::from(or_default("TASKEL_DATA_DIR", DEFAULT_DATA_DIR)),
             static_dir: get("TASKEL_STATIC_DIR").map(PathBuf::from),
+            commit: get("TASKEL_COMMIT"),
             oauth_clients_file: get("TASKEL_OAUTH_CLIENTS_FILE").map(PathBuf::from),
             secret_key,
             assistant,
@@ -455,6 +458,7 @@ impl fmt::Debug for Config {
             .field("cors_origins", &self.cors_origins)
             .field("data_dir", &self.data_dir)
             .field("static_dir", &self.static_dir)
+            .field("commit", &self.commit)
             .field("oauth_clients_file", &self.oauth_clients_file)
             .field(
                 "secret_key",

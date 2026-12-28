@@ -59,6 +59,10 @@ ENV TASKEL_BIND=0.0.0.0:8787 \
     TASKEL_DATA_DIR=/var/lib/taskel/data \
     TASKEL_STATIC_DIR=/opt/taskel/web
 EXPOSE 8787
+
+# The commit the image is built from, which /healthz shows. Last, so that a new commit reuses every layer above.
+ARG TASKEL_COMMIT=
+ENV TASKEL_COMMIT=${TASKEL_COMMIT}
 USER 10001:10001
 
 # The health check asks the server for /healthz on its own port, with bash's TCP device, so the image needs no HTTP client.
