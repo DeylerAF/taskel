@@ -445,7 +445,8 @@ Taken where this section was silent:
   takes the newest locked versions. The build runs on the current stable toolchain (1.99.1).
 - Also used: `tower` (test requests and the static fallback), `dotenvy` (`.env` in the binary), `tracing-subscriber`
   (log output), `serde_json`.
-- `/healthz` `status` is `ok` (200) or `degraded` (503). The database check is `SELECT 1` with a 2 s timeout.
+- `/healthz` `status` is `ok` (200) or `degraded` (503). `commit` is there when `TASKEL_COMMIT` is set, as in the image that
+  GitHub builds: a deployment is done when it shows the expected one. The database check is `SELECT 1` with a 2 s timeout.
 - `serve` applies migrations at start and exits 1 when the database cannot be reached. So `db: false` means the
   database went down while the server ran.
 - Empty environment values count as unset. Relative paths resolve against the working directory. `TASKEL_STATIC_DIR`

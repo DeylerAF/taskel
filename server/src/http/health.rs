@@ -10,11 +10,14 @@ use serde::Serialize;
 
 use crate::{AppState, domain::health};
 
-/// Body of `/healthz`: `{"status":"ok","version":"…","db":true}`. `degraded` and `db: false` come with 503.
+/// Body of `/healthz`: `{"status":"ok","version":"…","commit":"…","db":true}`. `degraded` and `db: false` come with 503. `commit` is
+/// there when the build says it (`TASKEL_COMMIT`): whoever deploys a version waits until it shows.
 #[derive(Debug, Serialize)]
-pub struct HealthResponse {
+pub struct HealthResponse<'a> {
     pub status: &'static str,
     pub version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<&'a str>,
     pub db: bool,
 }
 
@@ -29,6 +32,7 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
     let body = HealthResponse {
         status: label,
         version: env!("CARGO_PKG_VERSION"),
+        commit: state.config.commit.as_deref(),
         db,
     };
     (status, Json(body)).into_response()

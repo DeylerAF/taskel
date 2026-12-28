@@ -179,7 +179,7 @@ cargo run -p taskel-server -- seed        # with TASKEL_SEED_PASSWORD set in .en
 
 | Route | Response |
 |---|---|
-| `GET /healthz` | `{"status":"ok","version","db":true}`; 503 with `"status":"degraded"` and `"db":false` when the database is down |
+| `GET /healthz` | `{"status":"ok","version","commit","db":true}`, `commit` only in an image that GitHub built; 503 with `"status":"degraded"` and `"db":false` when the database is down |
 | `GET /api/v1/meta` | `{"name","version","assistant_enabled"}` |
 | `POST /mcp` | the MCP endpoint (Streamable HTTP), for a personal token or an OAuth access token |
 | unknown `/api/...` | the JSON error `{"error":{"code":"not_found","message":"Not found."}}` |

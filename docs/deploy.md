@@ -51,6 +51,7 @@ secrets out of files that are copied anywhere. Empty values count as unset.
 | `TASKEL_TLS_PROXY` | with a non-loopback `TASKEL_BIND` | `1` confirms that a TLS proxy ends https in front of the listener. The server speaks plain HTTP, so an https `TASKEL_PUBLIC_URL` alone does not make the listener safe. Any other value is refused. |
 | `TASKEL_DATA_DIR` | yes | The data folder above. Default `./data`. Back it up with the database. |
 | `TASKEL_STATIC_DIR` | no | The exported web app to serve at `/`. The container image sets it. Unset: only the API is served. |
+| `TASKEL_COMMIT` | no | The commit `/healthz` shows. The image on GitHub sets it. |
 | `TASKEL_SECRET_KEY` | no | Master key of the provider keys: 32 bytes in base64. Unset: the key file in `TASKEL_DATA_DIR` is used. A malformed value stops the start. |
 | `TASKEL_CORS_ORIGINS` | no | Browser origins allowed by CORS. The default includes the origins of the desktop app. Credentials are never allowed. |
 | `TASKEL_OAUTH_CLIENTS_FILE` | no | JSON file of OAuth clients that the operator pins. Read once at start; a broken file stops the start. |
@@ -115,11 +116,17 @@ first.
 ### The image on GitHub
 
 The workflow `.github/workflows/image.yml` builds the same image on GitHub and pushes it to the GitHub Container Registry as
-`ghcr.io/deyleraf/taskel`. It runs on a push to `main` that changes what the image is built from,
-on a version tag, and by hand. Every build is tagged `sha-<short commit>`; the newest build of `main` is also tagged `main`, and a
-version tag `v1.2.3` gives `1.2.3`. A server pulls it after `docker login ghcr.io` with a token that can read packages, so the Rust
+`ghcr.io/deyleraf/taskel`. It runs on every push to `main` and to `fragua/test`, on a version tag, and by hand. Every build is tagged
+`sha-<short commit>` and shows its commit on `/healthz`; the newest build of `main` is also tagged `main`, the newest of `fragua/test`
+is tagged `test`, and a version tag `v1.2.3` gives `1.2.3`. A server pulls it after `docker login ghcr.io` with a token that can read packages, so the Rust
 build never runs on the server. Pin a `sha-` tag in the installation, so that a restart or a pull never changes the version by
 surprise, and pick a commit whose `ci` run passed.
+
+### The test installation
+
+The test installation is the exception: its `IMAGE_TAG` is `test`. The branch `fragua/test` is `main` with every change that waits for
+its client's answer. Fragua writes that branch and nobody else pushes to it. After each push it waits for the `image` run, asks
+Coolify to deploy (`POST /api/v1/deploy?uuid=<service uuid>`, which pulls the image) and waits until `/healthz` shows the commit.
 
 ## Coolify behind a Cloudflare Tunnel
 
