@@ -64,6 +64,11 @@ test('the portal list has a Priority column between Type and Project, in Spanish
     const row = table.getByRole('row').filter({ hasText: item.key });
     await expect(row.getByRole('cell').nth(3)).toHaveText(EN[item.priority]);
   }
+
+  // The language is saved on the shared seeded account: set it back for the tests that follow.
+  await page.getByRole('button', { name: 'Account and preferences', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Español', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'es');
 });
 
 test('the portal home shows the Priority column in the recent tickets', async ({
