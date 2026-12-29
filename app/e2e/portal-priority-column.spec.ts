@@ -1,3 +1,4 @@
+import type { ClientTicketList, TicketPriority } from '../src/types/api';
 import { apiSignIn, bearer } from './support/api';
 import { SEED } from './support/accounts';
 import { seedPassword } from './support/config';
@@ -7,10 +8,18 @@ import { mainNavigation, signIn } from './support/ui';
 // TK-1029: the portal ticket table has a Priority column between Type and Project, with the same localized name the
 // ticket page shows. The seed gives Acme's user the tickets TK-1001 to TK-1004.
 
-const ES = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Urgente' } as const;
-const EN = { low: 'Low', medium: 'Medium', high: 'High', urgent: 'Urgent' } as const;
-
-type Priority = keyof typeof ES;
+const ES: Record<TicketPriority, string> = {
+  low: 'Baja',
+  medium: 'Media',
+  high: 'Alta',
+  urgent: 'Urgente',
+};
+const EN: Record<TicketPriority, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  urgent: 'Urgent',
+};
 
 test('the portal list has a Priority column between Type and Project, in Spanish and English', async ({
   page,
@@ -19,7 +28,7 @@ test('the portal list has a Priority column between Type and Project, in Spanish
   const token = await apiSignIn(request, SEED.acmeUser.email, seedPassword());
   const response = await request.get('/api/v1/tickets?limit=50', { headers: bearer(token) });
   expect(response.status()).toBe(200);
-  const { items } = (await response.json()) as { items: { key: string; priority: Priority }[] };
+  const { items } = (await response.json()) as ClientTicketList;
   expect(items.length).toBeGreaterThan(0);
 
   await signIn(page, SEED.acmeUser.email, seedPassword());
@@ -77,9 +86,8 @@ test('the portal home shows the Priority column in the recent tickets', async ({
 }) => {
   const token = await apiSignIn(request, SEED.acmeUser.email, seedPassword());
   const response = await request.get('/api/v1/tickets?limit=50', { headers: bearer(token) });
-  const { items } = (await response.json()) as {
-    items: { key: string; title: string; priority: Priority }[];
-  };
+  expect(response.status()).toBe(200);
+  const { items } = (await response.json()) as ClientTicketList;
   const contactForm = items.find((item) => item.title === 'The contact form goes blank');
   expect(contactForm?.priority).toBe('high');
 
