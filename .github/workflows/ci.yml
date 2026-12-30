@@ -70,12 +70,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run the gate
-        run: scripts/gate.sh all
-
-      # The gate keeps each step's output in a file: without this, a failure says its name and not its reason.
-      - name: Show the end of the logs
-        if: failure()
-        run: tail -n 200 target/gate-logs/*.log
+        run: scripts/ci-gate.sh all
 
   e2e:
     name: gate e2e
@@ -111,9 +106,4 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run the browser tests
-        run: scripts/gate.sh e2e
-
-      # The gate keeps each step's output in a file: without this, a failure says its name and not its reason.
-      - name: Show the end of the logs
-        if: failure()
-        run: tail -n 200 target/gate-logs/*.log
+        run: scripts/ci-gate.sh e2e
