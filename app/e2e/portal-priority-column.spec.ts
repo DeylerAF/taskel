@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import type { ClientTicketList, TicketPriority } from '../src/types/api';
 import { apiSignIn, bearer } from './support/api';
 import { SEED } from './support/accounts';
@@ -20,6 +21,12 @@ const EN: Record<TicketPriority, string> = {
   high: 'High',
   urgent: 'Urgent',
 };
+
+function waitForLocaleSave(page: Page) {
+  return page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/auth/me') && r.request().method() === 'PATCH',
+  );
+}
 
 test('the portal list has a Priority column between Type and Project, in Spanish and English', async ({
   page,
@@ -57,7 +64,9 @@ test('the portal list has a Priority column between Type and Project, in Spanish
   }
 
   await page.getByRole('button', { name: 'Cuenta y preferencias', exact: true }).click();
+  const savedEn = waitForLocaleSave(page);
   await page.getByRole('menuitemradio', { name: 'English', exact: true }).click();
+  expect((await savedEn).ok()).toBe(true);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 
   await expect(headers).toHaveText([
@@ -76,7 +85,9 @@ test('the portal list has a Priority column between Type and Project, in Spanish
 
   // The language is saved on the shared seeded account: set it back for the tests that follow.
   await page.getByRole('button', { name: 'Account and preferences', exact: true }).click();
+  const savedEs = waitForLocaleSave(page);
   await page.getByRole('menuitemradio', { name: 'Español', exact: true }).click();
+  expect((await savedEs).ok()).toBe(true);
   await expect(page.locator('html')).toHaveAttribute('lang', 'es');
 });
 
