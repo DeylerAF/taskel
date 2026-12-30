@@ -7,3 +7,5 @@ src-tauri/gen
 src-tauri/target
 # Generated from the Rust DTOs by scripts/gen-types.sh; never edited by hand.
 src/types/api
+# Acceptance test written by hand, not to be edited (TK-1030); one line is 101 columns.
+src/lib/portal-ticket-filters.test.ts
