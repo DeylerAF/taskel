@@ -37,14 +37,16 @@ export function PortalTicketsPanel() {
   const { filters, update } = usePortalTicketFilters();
   const { status, kind, project, unread: onlyUnread } = filters;
   const [search, setSearch] = useState(filters.q);
-  const query = useDebouncedValue(search.trim(), 300);
+  const rested = useDebouncedValue(search.trim(), 300);
+  // When the address changed under the panel, its `q` wins until the debounce catches up.
+  const query = search.trim() === filters.q ? filters.q : rested;
   useEffect(() => {
-    if (query !== filters.q) {
-      update({ q: query });
+    // Only the rested text (equal to what the box holds) writes to the address.
+    if (rested === search.trim() && rested !== filters.q) {
+      update({ q: rested });
     }
-    // Only a change of the rested text writes to the address.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query]);
+  }, [rested, search]);
   // The address changed under the panel (navigation link, Back/Forward): the search box follows it.
   const [seenQ, setSeenQ] = useState(filters.q);
   if (seenQ !== filters.q) {
