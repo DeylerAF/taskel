@@ -1,5 +1,5 @@
 import type { TicketKind, TicketPriority, TicketStatus } from '@/types/api';
-import { normalizeProjectKey } from '@/lib/work';
+import { normalizeProjectKey } from './work.ts';
 
 // The values of the client portal that its screens share (docs/milestones/M3-tickets.md, App). The server decides what is
 // allowed; these lists only order the choices, group the statuses the way a client reads them and set the limits the form

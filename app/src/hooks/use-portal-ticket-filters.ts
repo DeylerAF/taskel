@@ -13,7 +13,10 @@ export function usePortalTicketFilters() {
   const pathname = usePathname();
   const params = useSearchParams();
   const router = useRouter();
-  const filters = useMemo(() => readPortalTicketFilters(new URLSearchParams(params.toString())), [params]);
+  const filters = useMemo(
+    () => readPortalTicketFilters(new URLSearchParams(params.toString())),
+    [params],
+  );
 
   const update = useCallback(
     (patch: Partial<PortalTicketFilters>) => {

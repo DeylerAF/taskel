@@ -152,7 +152,11 @@ export function PortalTicketsPanel() {
           </Select>
         </div>
         <div className="flex items-center gap-2 sm:pb-2">
-          <Switch id="tickets-unread" checked={onlyUnread} onCheckedChange={(next) => update({ unread: next })} />
+          <Switch
+            id="tickets-unread"
+            checked={onlyUnread}
+            onCheckedChange={(next) => update({ unread: next })}
+          />
           <Label htmlFor="tickets-unread">{t('portal.onlyUnread')}</Label>
         </div>
       </div>
