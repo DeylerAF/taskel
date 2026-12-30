@@ -7,6 +7,3 @@ src-tauri/gen
 src-tauri/target
 # Generated from the Rust DTOs by scripts/gen-types.sh; never edited by hand.
 src/types/api
-# Acceptance tests of TK-1030: written upfront and not to be edited, so not reformatted either.
-e2e/portal-ticket-filters.spec.ts
-src/lib/portal-ticket-filters.test.ts

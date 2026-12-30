@@ -45,6 +45,14 @@ export function PortalTicketsPanel() {
     // Only a change of the rested text writes to the address.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query]);
+  // The address changed under the panel (navigation link, Back/Forward): the search box follows it.
+  const [seenQ, setSeenQ] = useState(filters.q);
+  if (seenQ !== filters.q) {
+    setSeenQ(filters.q);
+    if (filters.q !== query) {
+      setSearch(filters.q);
+    }
+  }
 
   const projects = usePortalProjects();
   const tickets = useTicketList({
