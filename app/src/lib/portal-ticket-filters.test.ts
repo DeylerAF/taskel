@@ -37,10 +37,10 @@ describe('reading the filters of an address', () => {
   });
 
   test('values that are not valid fall back to the defaults', () => {
-    assert.deepEqual(read('status=bogus&kind=x&project=%%&unread=yes'), {
-      ...PORTAL_TICKET_FILTER_DEFAULTS,
-      project: read('project=%%').project,
-    });
+    assert.deepEqual(
+      read('status=bogus&kind=x&project=%%&unread=yes'),
+      PORTAL_TICKET_FILTER_DEFAULTS,
+    );
     assert.equal(read('status=bogus').status, 'all');
     assert.equal(read('kind=x').kind, 'all');
     assert.equal(read('unread=yes').unread, false);
@@ -78,7 +78,10 @@ describe('writing the filters as a query', () => {
       q: 'hola',
       unread: true,
     };
-    assert.equal(portalTicketFiltersQuery(f), 'status=waiting&kind=bug&project=WEB&q=hola&unread=1');
+    assert.equal(
+      portalTicketFiltersQuery(f),
+      'status=waiting&kind=bug&project=WEB&q=hola&unread=1',
+    );
     assert.equal(
       portalTicketFiltersQuery({ ...PORTAL_TICKET_FILTER_DEFAULTS, unread: true, status: 'open' }),
       'status=open&unread=1',
