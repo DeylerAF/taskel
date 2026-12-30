@@ -24,11 +24,7 @@ import { useTicketList } from '@/hooks/use-tickets';
 import { errorMessageKey } from '@/lib/api/errors';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_FILTER_LABEL_KEYS, TICKET_KIND_LABEL_KEYS } from '@/lib/labels';
-import {
-  TICKET_FILTER_STATUSES,
-  TICKET_KINDS,
-  TICKET_STATUS_FILTERS,
-} from '@/lib/tickets';
+import { TICKET_FILTER_STATUSES, TICKET_KINDS, TICKET_STATUS_FILTERS } from '@/lib/tickets';
 import { isOneOf } from '@/lib/validation';
 
 /**
