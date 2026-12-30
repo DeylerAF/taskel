@@ -45,6 +45,7 @@ test('one Back from a ticket lands on the filtered list, not before it', async (
   await page.getByRole('option', { name: 'Esperando tu respuesta', exact: true }).click();
   await expect(page).toHaveURL(/\?status=waiting$/);
   await page.getByRole('table').getByRole('link', { name: /TK-1003/ }).first().click();
+  await expect(page).not.toHaveURL(/\/portal\/tickets\/\?/);
   await page.goBack();
   await expect(page).toHaveURL(/\/portal\/tickets\/\?status=waiting$/);
 });
