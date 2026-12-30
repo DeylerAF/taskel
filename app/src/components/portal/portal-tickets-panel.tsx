@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PageHeader } from '@/components/common/page-header';
 import { TicketTable } from '@/components/portal/ticket-table';
 import { Button } from '@/components/ui/button';
@@ -40,13 +40,19 @@ export function PortalTicketsPanel() {
   const rested = useDebouncedValue(search.trim(), 300);
   // When the address changed under the panel, its `q` wins until the debounce catches up.
   const query = search.trim() === filters.q ? filters.q : rested;
+  const latest = useRef({ q: filters.q, update });
   useEffect(() => {
-    // Only the rested text (equal to what the box holds) writes to the address.
-    if (rested === search.trim() && rested !== filters.q) {
-      update({ q: rested });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rested, search]);
+    latest.current = { q: filters.q, update };
+  });
+  useEffect(() => {
+    // The address follows the box only after 300 ms without a key.
+    const text = search.trim();
+    if (text === latest.current.q) return;
+    const id = setTimeout(() => {
+      if (text !== latest.current.q) latest.current.update({ q: text });
+    }, 300);
+    return () => clearTimeout(id);
+  }, [search]);
   // The address changed under the panel (navigation link, Back/Forward): the search box follows it.
   const [seenQ, setSeenQ] = useState(filters.q);
   if (seenQ !== filters.q) {
