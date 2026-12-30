@@ -1,9 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
 import { Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PageHeader } from '@/components/common/page-header';
 import { TicketTable } from '@/components/portal/ticket-table';
 import { Button } from '@/components/ui/button';
@@ -19,6 +18,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { usePortalTicketFilters } from '@/hooks/use-portal-ticket-filters';
 import { usePortalProjects } from '@/hooks/use-portal';
 import { useTicketList } from '@/hooks/use-tickets';
 import { errorMessageKey } from '@/lib/api/errors';
@@ -28,28 +28,27 @@ import {
   TICKET_FILTER_STATUSES,
   TICKET_KINDS,
   TICKET_STATUS_FILTERS,
-  type TicketStatusFilter,
 } from '@/lib/tickets';
 import { isOneOf } from '@/lib/validation';
-import type { TicketKind } from '@/types/api';
 
 /**
  * `/portal/tickets/`: the tickets of the client, with filters and unread marks (docs/milestones/M3-tickets.md, App). The
- * status can come from the home's counters in the address (`?status=waiting`); after that the filters live on the page.
+ * filters live in the address (`status`, `kind`, `project`, `q`, `unread=1`), so Back from a ticket restores them.
  * Renders inside a `<Suspense>` boundary (static export).
  */
 export function PortalTicketsPanel() {
   const t = useT();
-  const params = useSearchParams();
-  const [status, setStatus] = useState<TicketStatusFilter>(() => {
-    const given = params.get('status') ?? '';
-    return isOneOf(TICKET_STATUS_FILTERS, given) ? given : 'all';
-  });
-  const [kind, setKind] = useState<'all' | TicketKind>('all');
-  const [project, setProject] = useState('all');
-  const [search, setSearch] = useState('');
-  const [onlyUnread, setOnlyUnread] = useState(false);
+  const { filters, update } = usePortalTicketFilters();
+  const { status, kind, project, unread: onlyUnread } = filters;
+  const [search, setSearch] = useState(filters.q);
   const query = useDebouncedValue(search.trim(), 300);
+  useEffect(() => {
+    if (query !== filters.q) {
+      update({ q: query });
+    }
+    // Only a change of the rested text writes to the address.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
 
   const projects = usePortalProjects();
   const tickets = useTicketList({
@@ -97,7 +96,7 @@ export function PortalTicketsPanel() {
             value={status}
             onValueChange={(next) => {
               if (isOneOf(TICKET_STATUS_FILTERS, next)) {
-                setStatus(next);
+                update({ status: next });
               }
             }}
           >
@@ -119,7 +118,7 @@ export function PortalTicketsPanel() {
             value={kind}
             onValueChange={(next) => {
               if (next === 'all' || isOneOf(TICKET_KINDS, next)) {
-                setKind(next);
+                update({ kind: next });
               }
             }}
           >
@@ -138,7 +137,7 @@ export function PortalTicketsPanel() {
         </div>
         <div className="flex flex-col gap-2">
           <Label htmlFor="tickets-project">{t('common.project')}</Label>
-          <Select value={project} onValueChange={setProject}>
+          <Select value={project} onValueChange={(next) => update({ project: next })}>
             <SelectTrigger id="tickets-project" className="w-full sm:w-52">
               <SelectValue />
             </SelectTrigger>
@@ -153,7 +152,7 @@ export function PortalTicketsPanel() {
           </Select>
         </div>
         <div className="flex items-center gap-2 sm:pb-2">
-          <Switch id="tickets-unread" checked={onlyUnread} onCheckedChange={setOnlyUnread} />
+          <Switch id="tickets-unread" checked={onlyUnread} onCheckedChange={(next) => update({ unread: next })} />
           <Label htmlFor="tickets-unread">{t('portal.onlyUnread')}</Label>
         </div>
       </div>
