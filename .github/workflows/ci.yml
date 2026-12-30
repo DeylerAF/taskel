@@ -1,7 +1,8 @@
-# Continuous integration of Taskel: the `all` gate (scripts/gate.sh all: the server with its tests and the web app), on a
-# fresh Ubuntu runner with a PostgreSQL 18 service container (docs/milestones/M7-closing.md, Packaging and CI).
+# Continuous integration of Taskel, two jobs at once: the `all` gate (scripts/gate.sh all: the server with its tests and the web
+# app), on a fresh Ubuntu runner with a PostgreSQL 18 service container (docs/milestones/M7-closing.md, Packaging and CI), and
+# the browser tests (scripts/gate.sh e2e) in the Google Chrome of the runner image, with the development container as database.
 #
-# The gate starts its own development container as well (server-test runs `docker compose up -d --wait db`, as on a laptop); the
+# The `all` gate starts its own development container as well (server-test runs `docker compose up -d --wait db`, as on a laptop); the
 # tests reach the database through DATABASE_URL, which this job points at the service. The two do not clash: the service listens
 # on port 5432 of the runner, the development container on 54329.
 # Every action is pinned to a full commit SHA with its version in a comment, and the checkout keeps no repository credential (milestone
@@ -70,3 +71,49 @@ jobs:
 
       - name: Run the gate
         run: scripts/gate.sh all
+
+      # The gate keeps each step's output in a file: without this, a failure says its name and not its reason.
+      - name: Show the end of the logs
+        if: failure()
+        run: tail -n 200 target/gate-logs/*.log
+
+  e2e:
+    name: gate e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The development default of .env.example: the seeded accounts live in the throwaway database of this job only.
+      TASKEL_SEED_PASSWORD: taskel-dev-password
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm first: actions/setup-node reads the cache of pnpm, which must already be installed. The version comes from the
+      # "packageManager" field of package.json.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Install the web app's dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the browser tests
+        run: scripts/gate.sh e2e
+
+      # The gate keeps each step's output in a file: without this, a failure says its name and not its reason.
+      - name: Show the end of the logs
+        if: failure()
+        run: tail -n 200 target/gate-logs/*.log
