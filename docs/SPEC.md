@@ -401,7 +401,7 @@ when `cargo tree -i libsqlite3-sys --workspace` prints a dependency path, so an 
 not compiled stays not compiled.
 
 The `e2e` part (M1-E) runs the Playwright suite of `app/e2e` in the installed Google Chrome, headless only
-(`channel: 'chrome'`; browsers are never downloaded). `scripts/e2e.sh` builds the export, creates a throwaway database
+(`channel: 'chrome'`; browsers are never downloaded). GitHub runs it on every pull request too, in the job `e2e` of `.github/workflows/ci.yml`. `scripts/e2e.sh` builds the export, creates a throwaway database
 `qd_e2e_<time>_<pid>` in the development container, starts the server on a free port of `127.0.0.1` with
 `TASKEL_STATIC_DIR=app/out`, `TASKEL_PUBLIC_URL` and `TASKEL_WEB_URL` set to that origin, seeds the database with the development
 accounts, runs the tests one at a time, and then stops the server and drops the database, also when a test fails.

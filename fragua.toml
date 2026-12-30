@@ -1,0 +1,23 @@
+# What Fragua runs for a change it makes here (its docs/design.md, "Target repo configuration").
+
+[tests]
+# After the acceptance tests are written and before they are locked: the builder may not edit them later.
+prepare = [
+    "cargo fmt --all",
+    "pnpm install --frozen-lockfile",
+    "pnpm -C app format",
+]
+
+[gates]
+# The quick part of scripts/gate.sh, which the builder is told about and can run by itself. The whole gate, with the server tests
+# and the browser tests, needs Docker and Chrome: it runs on GitHub (.github/workflows/ci.yml), so this project's checks in
+# Fragua must stay on GitHub.
+commands = [
+    "cargo fmt --all --check",
+    "cargo clippy -p taskel-server --all-targets -- -D warnings",
+    "pnpm install --frozen-lockfile",
+    "pnpm -C app typecheck",
+    "pnpm -C app lint",
+    "pnpm -C app format:check",
+    "pnpm -C app test",
+]
