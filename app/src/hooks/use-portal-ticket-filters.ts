@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   portalTicketFiltersQuery,
   readPortalTicketFilters,
@@ -21,6 +21,10 @@ export function usePortalTicketFilters() {
   // The last query written and the address it was written over: a second change before the router
   // has applied the first one builds on the first, not on the stale address.
   const pending = useRef<{ from: string; written: string } | null>(null);
+  // Once the address changes, the router has caught up (or the address moved elsewhere): forget it.
+  useEffect(() => {
+    pending.current = null;
+  }, [params]);
 
   const update = useCallback(
     (patch: Partial<PortalTicketFilters>) => {

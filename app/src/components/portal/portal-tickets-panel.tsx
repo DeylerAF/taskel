@@ -38,6 +38,7 @@ export function PortalTicketsPanel() {
   const [search, setSearch] = useState(filters.q);
   // The trimmed search the list query sends: it follows the box after 300 ms of rest.
   const [query, setQuery] = useState(filters.q);
+  const [writtenQ, setWrittenQ] = useState<string | null>(null);
   const latest = useRef({ q: filters.q, update });
   useEffect(() => {
     latest.current = { q: filters.q, update };
@@ -47,7 +48,10 @@ export function PortalTicketsPanel() {
     const text = search.trim();
     const id = setTimeout(() => {
       setQuery(text);
-      if (text !== latest.current.q) latest.current.update({ q: text });
+      if (text !== latest.current.q) {
+        setWrittenQ(text);
+        latest.current.update({ q: text });
+      }
     }, 300);
     return () => clearTimeout(id);
   }, [search]);
@@ -55,8 +59,10 @@ export function PortalTicketsPanel() {
   const [seenQ, setSeenQ] = useState(filters.q);
   if (seenQ !== filters.q) {
     setSeenQ(filters.q);
-    if (filters.q !== search.trim()) setSearch(filters.q);
+    // A change this panel wrote itself must not overwrite what was typed meanwhile.
+    if (filters.q !== writtenQ && filters.q !== search.trim()) setSearch(filters.q);
     setQuery(filters.q);
+    setWrittenQ(null);
   }
 
   const projects = usePortalProjects();
