@@ -92,3 +92,11 @@ export const STAFF_TAB_FILTERS: Record<
 export function staffTicketHref(key: string): string {
   return `/tickets/view/?id=${encodeURIComponent(key)}`;
 }
+
+/** The tab title of every page that does not set its own; the same text as `metadata.title` of the root layout. */
+export const APP_TITLE = 'Taskel';
+
+/** The browser tab title of a ticket's page: its key, a middle dot between single spaces, and its title as stored. */
+export function ticketDocumentTitle(ticket: { key: string; title: string }): string {
+  return `${ticket.key} · ${ticket.title}`;
+}

@@ -264,6 +264,10 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
 - Libraries: Tailwind CSS, shadcn/ui, lucide-react, TanStack Query, react-hook-form + zod, next-themes, sonner,
   date-fns; `@dnd-kit/core` for the task board and `react-markdown` with `remark-gfm` for user text (M2-D, raw HTML off);
   Recharts when a milestone needs it.
+- **Tab title** (TK-1031): every page has the tab title `Taskel` (`APP_TITLE`, root layout metadata). The portal ticket view
+  sets `<key> · <title>` (`ticketDocumentTitle`) through `useDocumentTitle` once it has the ticket, follows a changed
+  title, and puts `Taskel` back when it unmounts. While the ticket loads, or when it cannot be shown, the title stays
+  `Taskel`.
 - **Build** (M2-0b): `pnpm build` runs `next build` and then `app/scripts/csp-hashes.mjs`, which writes `csp-hashes.txt`
   into the export: the SHA-256 hashes of the inline scripts of every page, from the final HTML. Every build regenerates it,
   because Next's RSC payload carries the build ID, which differs from build to build. A run that cannot read the export
