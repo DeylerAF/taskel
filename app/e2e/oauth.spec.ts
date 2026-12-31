@@ -123,6 +123,9 @@ test('Deny sends access_denied with the state, and the request is then no longer
   expect(answer.searchParams.get('state')).toBe(started.state);
   expect(answer.searchParams.get('iss')).toBe(baseUrl());
 
+  // The browser is still on its way to the callback: a page opened before it arrives is interrupted by it.
+  await page.waitForURL((url) => url.pathname === '/callback');
+
   // The decision is final: the same address now says the request is gone, and offers no answer.
   await page.goto(started.consentUrl);
   await expect(page.getByText(GONE_TITLE, { exact: true })).toBeVisible();
