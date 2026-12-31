@@ -4,7 +4,7 @@ import { expect, test } from './support/test';
 import { mainNavigation, signIn } from './support/ui';
 
 // TK-1030: the filters of the portal's ticket list live in its address, so opening a ticket and pressing Back keeps them.
-// The seed: Acme's user sees TK-1001 to TK-1004; TK-1003 waits for the client.
+// The seed: Acme's user sees TK-1001 to TK-1004; TK-1003 waits for the client; TK-1001 is an unread bug of WEB.
 
 test('a filter replaces the history entry and survives opening a ticket and Back', async ({
   page,
@@ -59,24 +59,66 @@ test('one Back from a ticket lands on the filtered list, not before it', async (
 
 test('the home counters open the list with their status selected', async ({ page }) => {
   await signIn(page, SEED.acmeUser.email, seedPassword());
-  for (const [path, label] of [
+  for (const [param, label] of [
     ['waiting', 'Esperando tu respuesta'],
     ['open', 'Abiertos'],
     ['resolved', 'Resueltos'],
   ] as const) {
-    await page.goto(`/portal/tickets/?status=${path}`);
+    await page.goto('/portal/');
+    await page.getByRole('link', { name: new RegExp(`^${label}`) }).click();
+    await expect(page).toHaveURL(new RegExp(`/portal/tickets/\\?status=${param}$`));
     await expect(page.getByRole('combobox', { name: 'Estado' })).toContainText(label);
+    if (param === 'waiting') {
+      await expect(page.getByRole('table').getByRole('row')).toHaveCount(2);
+      await expect(page.getByRole('table')).toContainText('TK-1003');
+    }
   }
-  await page.goto('/portal/tickets/?status=waiting');
-  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2);
-  await expect(page.getByRole('table')).toContainText('TK-1003');
+});
+
+test('kind, project, search and unread survive opening a ticket and Back', async ({ page }) => {
+  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await page.goto('/portal/tickets/');
+  const table = page.getByRole('table');
+  await expect(table.getByRole('row')).toHaveCount(5);
+
+  await page.getByRole('combobox', { name: 'Tipo' }).click();
+  await page.getByRole('option', { name: 'Error', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Proyecto' }).click();
+  await page.getByRole('option', { name: /^WEB/ }).click();
+  await page.getByRole('switch', { name: 'Solo sin leer' }).click();
+  await page.getByRole('searchbox').fill('TK-1001');
+  const filtered = /\/portal\/tickets\/\?kind=bug&project=WEB&q=TK-1001&unread=1$/;
+  await expect(page).toHaveURL(filtered);
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table).toContainText('TK-1001');
+
+  await table
+    .getByRole('link', { name: /TK-1001/ })
+    .first()
+    .click();
+  await expect(page).not.toHaveURL(/\/portal\/tickets\/\?/);
+  await page.goBack();
+
+  await expect(page).toHaveURL(filtered);
+  await expect(page.getByRole('combobox', { name: 'Tipo' })).toContainText('Error');
+  await expect(page.getByRole('combobox', { name: 'Proyecto' })).toContainText('WEB');
+  await expect(page.getByRole('switch', { name: 'Solo sin leer' })).toBeChecked();
+  await expect(page.getByRole('searchbox')).toHaveValue('TK-1001');
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table).toContainText('TK-1001');
 });
 
 test('an address with not valid values shows the defaults and every ticket', async ({ page }) => {
   await signIn(page, SEED.acmeUser.email, seedPassword());
   await page.goto('/portal/tickets/?status=bogus&kind=x&project=%25%25&unread=yes');
   await expect(page.getByRole('combobox', { name: 'Estado' })).toContainText('Todos');
+  await expect(page.getByRole('combobox', { name: 'Tipo' })).toContainText('Todos los tipos');
+  await expect(page.getByRole('combobox', { name: 'Proyecto' })).toContainText(
+    'Todos los proyectos',
+  );
+  await expect(page.getByRole('switch', { name: 'Solo sin leer' })).not.toBeChecked();
   await expect(page.getByRole('table').getByRole('row')).toHaveCount(5);
+  await expect(page.getByRole('alert').filter({ hasText: /\S/ })).toHaveCount(0);
 });
 
 test('a plain address is kept and a reset filter leaves the bare address', async ({ page }) => {
@@ -95,12 +137,25 @@ test('a plain address is kept and a reset filter leaves the bare address', async
 
 test('a filtered address loads filtered, and the search waits for its rest', async ({ page }) => {
   await signIn(page, SEED.acmeUser.email, seedPassword());
-  await page.goto('/portal/tickets/?status=waiting');
-  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2);
-  await page.reload();
-  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2);
+  const address = '/portal/tickets/?status=open&kind=bug&project=WEB&q=TK-1001&unread=1';
+  const table = page.getByRole('table');
+  for (const load of [() => page.goto(address), () => page.reload()]) {
+    await load();
+    await expect(page.getByRole('combobox', { name: 'Estado' })).toContainText('Abiertos');
+    await expect(page.getByRole('combobox', { name: 'Tipo' })).toContainText('Error');
+    await expect(page.getByRole('combobox', { name: 'Proyecto' })).toContainText('WEB');
+    await expect(page.getByRole('switch', { name: 'Solo sin leer' })).toBeChecked();
+    await expect(page.getByRole('searchbox')).toHaveValue('TK-1001');
+    await expect(table.getByRole('row')).toHaveCount(2);
+    await expect(table).toContainText('TK-1001');
+  }
 
   await page.goto('/portal/tickets/');
-  await page.getByRole('searchbox').or(page.getByRole('textbox')).first().fill('  TK-1003 ');
+  await expect(table.getByRole('row')).toHaveCount(5);
+  await page.getByRole('searchbox').fill('  TK-1003 ');
+  // Fewer than 300 ms since the last key: the address has not changed yet.
+  expect(page.url()).toMatch(/\/portal\/tickets\/$/);
   await expect(page).toHaveURL(/\/portal\/tickets\/\?q=TK-1003$/);
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table).toContainText('TK-1003');
 });
