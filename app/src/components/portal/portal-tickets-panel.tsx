@@ -17,7 +17,6 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { usePortalTicketFilters } from '@/hooks/use-portal-ticket-filters';
 import { usePortalProjects } from '@/hooks/use-portal';
 import { useTicketList } from '@/hooks/use-tickets';
@@ -37,9 +36,8 @@ export function PortalTicketsPanel() {
   const { filters, update } = usePortalTicketFilters();
   const { status, kind, project, unread: onlyUnread } = filters;
   const [search, setSearch] = useState(filters.q);
-  const rested = useDebouncedValue(search.trim(), 300);
-  // When the address changed under the panel, its `q` wins until the debounce catches up.
-  const query = search.trim() === filters.q ? filters.q : rested;
+  // The trimmed search the list query sends: it follows the box after 300 ms of rest.
+  const [query, setQuery] = useState(filters.q);
   const latest = useRef({ q: filters.q, update });
   useEffect(() => {
     latest.current = { q: filters.q, update };
@@ -47,8 +45,8 @@ export function PortalTicketsPanel() {
   useEffect(() => {
     // The address follows the box only after 300 ms without a key.
     const text = search.trim();
-    if (text === latest.current.q) return;
     const id = setTimeout(() => {
+      setQuery(text);
       if (text !== latest.current.q) latest.current.update({ q: text });
     }, 300);
     return () => clearTimeout(id);
@@ -57,9 +55,8 @@ export function PortalTicketsPanel() {
   const [seenQ, setSeenQ] = useState(filters.q);
   if (seenQ !== filters.q) {
     setSeenQ(filters.q);
-    if (filters.q !== query) {
-      setSearch(filters.q);
-    }
+    if (filters.q !== search.trim()) setSearch(filters.q);
+    setQuery(filters.q);
   }
 
   const projects = usePortalProjects();
