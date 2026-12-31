@@ -168,7 +168,7 @@ export const TICKET_PRIORITY_LABEL_KEYS: Record<TicketPriority, MessageKey> = {
 };
 
 export const TICKET_FILTER_LABEL_KEYS: Record<TicketStatusFilter, MessageKey> = {
-  all: 'filter.allStatuses',
+  all: 'portal.filter.all',
   open: 'portal.filter.open',
   waiting: 'portal.filter.waiting',
   resolved: 'portal.filter.resolved',

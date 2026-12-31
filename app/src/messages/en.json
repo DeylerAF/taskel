@@ -712,6 +712,7 @@
   "portal.updated": "Updated",
   "portal.noProject": "No project",
   "portal.reporter": "Reported by",
+  "portal.filter.all": "All",
   "portal.filter.open": "Open",
   "portal.filter.waiting": "Waiting for your reply",
   "portal.filter.resolved": "Resolved",

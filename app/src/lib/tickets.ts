@@ -1,4 +1,5 @@
 import type { TicketKind, TicketPriority, TicketStatus } from '@/types/api';
+import { normalizeProjectKey } from './work.ts';
 
 // The values of the client portal that its screens share (docs/milestones/M3-tickets.md, App). The server decides what is
 // allowed; these lists only order the choices, group the statuses the way a client reads them and set the limits the form
@@ -99,4 +100,57 @@ export const APP_TITLE = 'Taskel';
 /** The browser tab title of a ticket's page: its key, a middle dot between single spaces, and its title as stored. */
 export function ticketDocumentTitle(ticket: { key: string; title: string }): string {
   return `${ticket.key} · ${ticket.title}`;
+}
+
+/** The filters of the portal's ticket list, as the address holds them. */
+export type PortalTicketFilters = {
+  status: TicketStatusFilter;
+  kind: 'all' | TicketKind;
+  project: string;
+  q: string;
+  unread: boolean;
+};
+
+/** The defaults: every status, every kind, every project, no search, every ticket. */
+export const PORTAL_TICKET_FILTER_DEFAULTS: PortalTicketFilters = {
+  status: 'all',
+  kind: 'all',
+  project: 'all',
+  q: '',
+  unread: false,
+};
+
+/** The filters an address holds. A value it holds wrong is read as the default. */
+export function readPortalTicketFilters(params: URLSearchParams): PortalTicketFilters {
+  const status = params.get('status') ?? '';
+  const kind = params.get('kind') ?? '';
+  return {
+    status: (TICKET_STATUS_FILTERS as readonly string[]).includes(status)
+      ? (status as TicketStatusFilter)
+      : 'all',
+    kind: (TICKET_KINDS as readonly string[]).includes(kind) ? (kind as TicketKind) : 'all',
+    project: normalizeProjectKey(params.get('project')) ?? 'all',
+    q: (params.get('q') ?? '').trim(),
+    unread: params.get('unread') === '1',
+  };
+}
+
+/** The query string of the filters, without `?`: only non-defaults, in a fixed order, keeping the other parameters of `base`. */
+export function portalTicketFiltersQuery(
+  filters: PortalTicketFilters,
+  base?: URLSearchParams,
+): string {
+  const out = new URLSearchParams();
+  if (filters.status !== 'all') out.set('status', filters.status);
+  if (filters.kind !== 'all') out.set('kind', filters.kind);
+  if (filters.project !== 'all') out.set('project', filters.project);
+  if (filters.q !== '') out.set('q', filters.q);
+  if (filters.unread) out.set('unread', '1');
+  if (base) {
+    const own = ['status', 'kind', 'project', 'q', 'unread'];
+    for (const [name, value] of base) {
+      if (!own.includes(name)) out.append(name, value);
+    }
+  }
+  return out.toString();
 }

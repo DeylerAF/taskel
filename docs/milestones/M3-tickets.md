@@ -468,7 +468,7 @@ Taken where this file was silent. The screens and the API table stand, except wh
   and links to the list with `?status=open|waiting|resolved`.
 - **List.** The status select offers all, open, waiting, resolved and closed (closed or rejected); the other filters are the kind, the
   project (the portal's projects), the search (`q`, after 300 ms of rest) and a switch for unread tickets. The list asks 200 rows and shows
-  the truncation notice, as the M2 lists do. The filters live in the page; the status alone may come from the counter's address.
+  the truncation notice, as the M2 lists do. The filters live in the address (`status`, `kind`, `project`, `q`, `unread=1`); a change replaces the history entry, and a wrong value is read as the default (TK-1030).
 - **Unread.** A ticket with the unread flag shows an "Unread" mark and a bold title. The Tickets entry of the navigation shows the number of
   unread tickets (the list's total with `unread=true`; 99+ above 99), with the same words for a screen reader. Opening a ticket marks it read
   once its detail says it is unread; a poll that finds a newer unread message marks it again.
