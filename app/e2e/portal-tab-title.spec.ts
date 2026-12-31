@@ -153,14 +153,12 @@ test('moving to another ticket never shows the title of the first one', async ({
   await page.evaluate(() => {
     const seen: string[] = [];
     (window as unknown as { __titles: string[] }).__titles = seen;
-    new MutationObserver(() => seen.push(document.title)).observe(
-      document.querySelector('title')!,
-      {
-        childList: true,
-        characterData: true,
-        subtree: true,
-      },
-    );
+    // Watch the whole head: Next may replace the <title> element itself, which would leave an observer on it blind.
+    new MutationObserver(() => seen.push(document.title)).observe(document.head, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
   });
   await mainNavigation(page)
     .getByRole('link', { name: /^Tickets/ })
