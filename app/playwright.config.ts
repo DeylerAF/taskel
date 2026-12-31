@@ -14,6 +14,8 @@ if (!baseURL) {
   );
 }
 
+const LAST = '**/portal-tab-title.spec.ts';
+
 export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.spec.ts',
@@ -35,4 +37,10 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     video: 'off',
   },
+  // The tab-title tests (TK-1031) open Acme's tickets as the client, which marks them read. portal.spec.ts counts on the
+  // unread marks of the seed, so those tests run in a project of their own, after every other file.
+  projects: [
+    { name: 'main', testIgnore: LAST },
+    { name: 'last', testMatch: LAST, dependencies: ['main'] },
+  ],
 });
