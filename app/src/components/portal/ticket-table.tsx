@@ -13,7 +13,7 @@ import {
 import { useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
-import { TICKET_KIND_LABEL_KEYS } from '@/lib/labels';
+import { TICKET_KIND_LABEL_KEYS, TICKET_PRIORITY_LABEL_KEYS } from '@/lib/labels';
 import { ticketHref } from '@/lib/tickets';
 import { cn } from '@/lib/utils';
 import type { ClientTicketDto } from '@/types/api';
@@ -34,6 +34,7 @@ export function TicketTable({ items }: { items: ClientTicketDto[] }) {
           <TableHead>{t('common.key')}</TableHead>
           <TableHead>{t('common.title')}</TableHead>
           <TableHead>{t('common.type')}</TableHead>
+          <TableHead>{t('tasks.priorityLabel')}</TableHead>
           <TableHead>{t('common.project')}</TableHead>
           <TableHead>{t('common.status')}</TableHead>
           <TableHead>{t('portal.updated')}</TableHead>
@@ -69,6 +70,9 @@ export function TicketTable({ items }: { items: ClientTicketDto[] }) {
               </TableCell>
               <TableCell className="whitespace-nowrap">
                 {t(TICKET_KIND_LABEL_KEYS[ticket.kind])}
+              </TableCell>
+              <TableCell className="whitespace-nowrap">
+                {t(TICKET_PRIORITY_LABEL_KEYS[ticket.priority])}
               </TableCell>
               <TableCell>
                 <span className="block max-w-40 truncate" title={ticket.project_name ?? undefined}>
