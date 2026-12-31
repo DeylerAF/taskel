@@ -6,7 +6,8 @@ import { expect, test } from './support/test';
 import { mainNavigation, signIn } from './support/ui';
 
 // The tab title of the client portal (docs/SPEC.md, section 4, "Tab title", TK-1031). The ticket view names the open
-// ticket in the tab; every other page keeps `Taskel`. The seed gives Acme's user the tickets TK-1001 to TK-1004.
+// ticket in the tab; every other page keeps `Taskel`. The seed gives Acme's client accounts the tickets TK-1001 to TK-1004.
+// The tests sign in as Acme's admin, so the read marks of Acme's user, which portal.spec.ts counts on, stay untouched.
 
 const APP = 'Taskel';
 const TK_1001 = 'TK-1001 · The contact form goes blank';
@@ -20,7 +21,7 @@ async function serverTitle(request: APIRequestContext, key: string): Promise<str
 }
 
 test('the tab names the open ticket once it has loaded', async ({ page }) => {
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   await page.goto('/portal/tickets/view/?id=TK-1001');
   await expect(page).toHaveTitle(TK_1001);
 });
@@ -28,7 +29,7 @@ test('the tab names the open ticket once it has loaded', async ({ page }) => {
 test('the tab keeps Taskel while the ticket loads and then follows the answer', async ({
   page,
 }) => {
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -49,7 +50,7 @@ test('the tab keeps Taskel while the ticket loads and then follows the answer', 
 test('the tab goes back to Taskel on the list, on the home and with the back button', async ({
   page,
 }) => {
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   await mainNavigation(page)
     .getByRole('link', { name: /^Tickets/ })
     .click();
@@ -93,7 +94,7 @@ test('the tab goes back to Taskel on the list, on the home and with the back but
 });
 
 test('the other portal pages keep Taskel', async ({ page }) => {
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   for (const path of ['/portal/', '/portal/tickets/', '/portal/tickets/new/']) {
     await page.goto(path);
     await expect(page).toHaveURL(new RegExp(`${path}$`));
@@ -103,15 +104,13 @@ test('the other portal pages keep Taskel', async ({ page }) => {
 });
 
 test('a ticket that cannot be shown leaves the title at Taskel', async ({ page }) => {
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   for (const id of ['TK-1005', 'TK-999999', 'hello']) {
     await page.goto(`/portal/tickets/view/?id=${id}`);
-    await page
-      .waitForResponse(
-        (response) => response.url().includes('/api/v1/') && response.request().method() === 'GET',
-      )
-      .catch(() => undefined);
-    await page.waitForTimeout(500);
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'No hay ningún ticket con ese número.' }),
+      id,
+    ).toBeVisible();
     await expect(page, id).toHaveTitle(APP);
   }
 });
@@ -123,7 +122,7 @@ test('the tab follows a title that staff change while the page is open', async (
   const original = await serverTitle(request, 'TK-1001');
   const staff = await apiSignIn(request, SEED.member.email, seedPassword());
   const renamed = `${original} (renamed)`;
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   await page.goto('/portal/tickets/view/?id=TK-1001');
   await expect(page).toHaveTitle(`TK-1001 · ${original}`);
   try {
@@ -147,7 +146,7 @@ test('moving to another ticket never shows the title of the first one', async ({
   request,
 }) => {
   const second = await serverTitle(request, 'TK-1002');
-  await signIn(page, SEED.acmeUser.email, seedPassword());
+  await signIn(page, SEED.acmeAdmin.email, seedPassword());
   await page.goto('/portal/tickets/view/?id=TK-1001');
   await expect(page).toHaveTitle(TK_1001);
   await page.evaluate(() => {
