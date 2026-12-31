@@ -92,11 +92,16 @@ test('kind, project, search and unread survive opening a ticket and Back', async
   await expect(table.getByRole('row')).toHaveCount(2);
   await expect(table).toContainText('TK-1001');
 
+  // Opening the unread TK-1001 marks it read: wait for that before going Back.
+  const markedRead = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && /\/api\/v1\/tickets\/TK-1001\/read/.test(r.url()),
+  );
   await table
     .getByRole('link', { name: /TK-1001/ })
     .first()
     .click();
   await expect(page).not.toHaveURL(/\/portal\/tickets\/\?/);
+  await markedRead;
   await page.goBack();
 
   await expect(page).toHaveURL(filtered);
@@ -104,9 +109,15 @@ test('kind, project, search and unread survive opening a ticket and Back', async
   await expect(page.getByRole('combobox', { name: 'Proyecto' })).toContainText('WEB');
   await expect(page.getByRole('switch', { name: 'Solo sin leer' })).toBeChecked();
   await expect(page.getByRole('searchbox')).toHaveValue('TK-1001');
-  // Opening TK-1001 marked it read, so the restored "Solo sin leer" filter now matches no ticket.
+  // TK-1001 is read now, so the restored "Solo sin leer" filter matches no ticket.
   await expect(page.getByText('No hay resultados con estos filtros.')).toBeVisible();
   await expect(table).toHaveCount(0);
+
+  // With the switch off, kind, project and search still match TK-1001.
+  await page.getByRole('switch', { name: 'Solo sin leer' }).click();
+  await expect(page).toHaveURL(/\/portal\/tickets\/\?kind=bug&project=WEB&q=TK-1001$/);
+  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2);
+  await expect(page.getByRole('table')).toContainText('TK-1001');
 });
 
 test('an address with not valid values shows the defaults and every ticket', async ({ page }) => {
