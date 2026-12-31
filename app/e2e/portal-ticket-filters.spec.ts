@@ -104,8 +104,9 @@ test('kind, project, search and unread survive opening a ticket and Back', async
   await expect(page.getByRole('combobox', { name: 'Proyecto' })).toContainText('WEB');
   await expect(page.getByRole('switch', { name: 'Solo sin leer' })).toBeChecked();
   await expect(page.getByRole('searchbox')).toHaveValue('TK-1001');
-  await expect(table.getByRole('row')).toHaveCount(2);
-  await expect(table).toContainText('TK-1001');
+  // Opening TK-1001 marked it read, so the restored "Solo sin leer" filter now matches no ticket.
+  await expect(page.getByText('No hay resultados con estos filtros.')).toBeVisible();
+  await expect(table).toHaveCount(0);
 });
 
 test('an address with not valid values shows the defaults and every ticket', async ({ page }) => {
