@@ -291,7 +291,7 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
   filters. Every chart has a table view that holds every value and a text summary. Hours are minutes shown with one decimal. The
   figures are the server's; the one sum the page makes is the "other" series of a stacked chart, the minutes of the other projects
   on each day (`lib/reports/series.ts`). A dashboard's range and filters live in its address (`range`, `from`, `to`, `project`,
-  `client`, `person`).
+  `client`, `person`). The portal's ticket list does the same (`status`, `kind`, `project`, `q`, `unread`; TK-1030).
 - **Long threads** (M4-0A): a detail that carries only the newest part of a thread (the messages of a ticket, the comments of a task) shows that part. Its "Show earlier …" button asks for the older pages (`before`, `THREAD_PAGE_SIZE` items at a time) through `hooks/use-earlier-items.ts`, which keeps the items one run and the first item on the screen where it was.
 - **i18n**: every visible string is `t('area.key')` from `useT()`; `es` is the default; both message files change
   together; dates and numbers through `Intl` with the active locale. A message with a singular form keeps it under `<key>One`

@@ -51,6 +51,8 @@ export function useTicketList(filters: TicketFilters) {
     placeholderData: keepPreviousData,
     retry: retryWhenUnreachable,
     refetchInterval: POLL_MS,
+    // Opening a ticket marks it read on the server: a list that mounts again (Back) asks again.
+    refetchOnMount: 'always',
   });
 }
 
