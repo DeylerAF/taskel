@@ -2,10 +2,11 @@
 # GitHub Container Registry as ghcr.io/deyleraf/taskel. The server of the installation pulls it from there, so the Rust build
 # never runs on that server.
 #
-# It runs on every push to main, so each of its commits has an image, on a push to fragua/test, on a version tag, and by hand. Tags:
-# sha-<short commit> for every build, main for the newest build of main, test for the newest build of fragua/test, and the version for
-# a version tag. fragua/test is main with the changes that wait for their client's answer: Fragua gathers it and the test installation
-# runs its image (docs/deploy.md, "The test installation"). The package is public, like the repository.
+# It runs on every push to main, so each of its commits has an image, on a push to fragua/test or fragua/production, on a version tag,
+# and by hand. Tags: sha-<short commit> for every build, main for the newest build of main, test for the newest build of fragua/test,
+# production for the newest build of fragua/production, and the version for a version tag. fragua/test is main with the changes that wait for their client's answer: Fragua gathers it and the test installation
+# runs its image (docs/deploy.md, "The test installation"). fragua/production is what the installation of the company runs: Fragua moves
+# it to the change a client accepted (docs/deploy.md, "Releases by Fragua"). The package is public, like the repository.
 #
 # Write access is confined to the registry (packages: write), and the checkout keeps no repository credential. Every action is pinned
 # to a full commit SHA, with its version in a comment.
@@ -13,7 +14,7 @@ name: image
 
 on:
   push:
-    branches: [main, fragua/test]
+    branches: [main, fragua/test, fragua/production]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -58,6 +59,7 @@ jobs:
             type=sha,prefix=sha-,format=short
             type=raw,value=main,enable={{is_default_branch}}
             type=raw,value=test,enable=${{ github.ref == 'refs/heads/fragua/test' }}
+            type=raw,value=production,enable=${{ github.ref == 'refs/heads/fragua/production' }}
             type=semver,pattern={{version}}
 
       # The context is the checkout, so .dockerignore applies. The server of the installation is x86-64.

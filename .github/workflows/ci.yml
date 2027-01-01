@@ -11,7 +11,8 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # fragua/production holds the merge a release makes: it is checked before it is installed (docs/deploy.md, "Releases by Fragua").
+    branches: [main, fragua/production]
   pull_request:
   workflow_dispatch:
 

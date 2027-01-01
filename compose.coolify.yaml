@@ -2,7 +2,8 @@
 # apply it verbatim through Coolify's API (PATCH docker_compose_raw), so the repository stays the source of truth.
 #
 # Variables, set on the Coolify service and never in this file:
-#   IMAGE_TAG          a sha-<short commit> tag of ghcr.io/deyleraf/taskel whose ci run passed (docs/deploy.md, "The image on GitHub")
+#   IMAGE_TAG          a sha-<short commit> tag of ghcr.io/deyleraf/taskel whose ci run passed (docs/deploy.md, "The image on GitHub"),
+#                      or `test` or `production` in an installation that Fragua updates
 #   TASKEL_PUBLIC_URL      the https origin the team opens, for example https://desk.example.com
 #   POSTGRES_PASSWORD  64 hexadecimal characters, from: openssl rand -hex 32 (it goes into DATABASE_URL as it is, so it must be hexadecimal)
 #   TASKEL_SECRET_KEY      the master key of the provider keys, 32 bytes in base64, from: openssl rand -base64 32. It lives here and not in
