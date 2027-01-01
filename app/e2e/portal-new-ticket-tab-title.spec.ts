@@ -1,31 +1,38 @@
 import type { APIRequestContext, Page } from '@playwright/test';
+import type { ClientDto } from '../src/types/api';
 import { SEED } from './support/accounts';
-import { apiAcceptInvite, apiCreateUser, apiFindUser, apiSignIn } from './support/api';
+import { apiAcceptInvite, apiCreateUser, apiSignIn, bearer } from './support/api';
 import { seedPassword, uniqueSuffix } from './support/config';
 import { expect, test } from './support/test';
 import { mainNavigation, signIn } from './support/ui';
 
 // The tab title of the portal new ticket page (docs/SPEC.md, section 4, "Tab title", TK-1032). The page names itself
 // with `portal.newTicket` in the language of the interface and puts `Taskel` back when the user leaves it. Each test
-// signs in as a client user of its own (Acme's), so switching the language never touches the seeded accounts.
+// signs in as a client user of a client organisation of its own, so switching the language never touches the seeded
+// accounts and the tickets a test creates never change what the seeded clients see.
 
 const APP = 'Taskel';
 const NEW_ES = 'Nuevo ticket';
 const NEW_EN = 'New ticket';
 
-/** A fresh client user of Acme, signed in to the portal. The language is Spanish, the default. */
+/** A fresh client user of a fresh client organisation, signed in to the portal. The language is Spanish, the default. */
 async function freshClient(page: Page, request: APIRequestContext): Promise<void> {
   const suffix = uniqueSuffix();
-  const email = `newtab.${suffix}@acme.test`;
+  const email = `newtab.${suffix}@newtab.test`;
   const password = `newtab-${suffix}-password`;
   const adminToken = await apiSignIn(request, SEED.admin.email, seedPassword());
-  const acme = await apiFindUser(request, adminToken, SEED.acmeUser.email);
+  const organisation = await request.post('/api/v1/clients', {
+    data: { name: `Pestaña ${suffix}` },
+    headers: bearer(adminToken),
+  });
+  expect(organisation.status()).toBe(201);
+  const client = (await organisation.json()) as ClientDto;
   const created = await apiCreateUser(request, adminToken, {
     email,
     name: `Pestaña ${suffix}`,
     kind: 'client',
     role: 'client_user',
-    client_id: acme.client_id,
+    client_id: client.id,
   });
   await apiAcceptInvite(request, created.invite_url, password);
   await signIn(page, email, password);
@@ -141,8 +148,23 @@ test('after a ticket is created the tab names the ticket, never the form', async
   const title = `Pestaña del formulario ${uniqueSuffix()}`;
   await page.getByLabel('Título').fill(title);
   await page.getByLabel('Descripción').fill('The tab must name the new ticket once it is created.');
+  // Watch the whole head: Next may replace the <title> element itself, which would leave an observer on it blind.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __titles: string[] }).__titles = seen;
+    new MutationObserver(() => seen.push(document.title)).observe(document.head, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
   await page.getByRole('button', { name: 'Enviar ticket', exact: true }).click();
   await expect(page).toHaveURL(/\/portal\/tickets\/view\/\?id=TK-\d+$/);
-  await expect(page).toHaveTitle(new RegExp(`^TK-\\d+ · ${title}$`));
-  await expect(page).not.toHaveTitle(NEW_ES);
+  const ticketTitle = new RegExp(`^TK-\\d+ · ${title}$`);
+  await expect(page).toHaveTitle(ticketTitle);
+  // Once the ticket title is shown, the form title never comes back.
+  const seen = await page.evaluate(() => (window as unknown as { __titles: string[] }).__titles);
+  const arrived = seen.findIndex((shown) => ticketTitle.test(shown));
+  expect(arrived).toBeGreaterThanOrEqual(0);
+  expect(seen.slice(arrived).filter((shown) => shown === NEW_ES || shown === NEW_EN)).toEqual([]);
 });
