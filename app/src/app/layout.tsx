@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { Providers } from '@/components/providers';
+import { APP_TITLE } from '@/lib/tickets';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Taskel',
+  title: APP_TITLE,
 };
 
 // The providers hold the client state (locale, theme, session and query cache). Each group of pages sets up its own

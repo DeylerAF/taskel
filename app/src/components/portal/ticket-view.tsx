@@ -16,6 +16,7 @@ import { SolutionLine } from '@/components/tickets/solution-line';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useEarlierItems } from '@/hooks/use-earlier-items';
 import {
   useMarkTicketRead,
@@ -31,7 +32,7 @@ import { checkFiles, describeRejections } from '@/lib/attachments';
 import { formatDateTime } from '@/lib/format';
 import { type MessageKey, useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_KIND_LABEL_KEYS, TICKET_PRIORITY_LABEL_KEYS } from '@/lib/labels';
-import { isTicketClosed } from '@/lib/tickets';
+import { isTicketClosed, ticketDocumentTitle } from '@/lib/tickets';
 import type { ClientAttachmentDto, ClientMessageDto } from '@/types/api';
 
 /**
@@ -49,6 +50,7 @@ export function TicketView({ ticketKey }: { ticketKey: string }) {
   const { mutate: uploadFiles, isPending: uploading } = useUploadTicketFiles();
   const ticket = query.data;
   const unread = ticket?.unread ?? false;
+  useDocumentTitle(ticket ? ticketDocumentTitle(ticket) : null);
 
   // Opening the ticket marks it read. The mark also runs when a poll finds a newer message that is unread.
   useEffect(() => {
