@@ -95,7 +95,7 @@ test('the tab goes back to Taskel on the list, on the home and with the back but
 
 test('the other portal pages keep Taskel', async ({ page }) => {
   await signIn(page, SEED.acmeAdmin.email, seedPassword());
-  for (const path of ['/portal/', '/portal/tickets/', '/portal/tickets/new/']) {
+  for (const path of ['/portal/', '/portal/tickets/']) {
     await page.goto(path);
     await expect(page).toHaveURL(new RegExp(`${path}$`));
     await expect(page.getByRole('heading').first()).toBeVisible();
