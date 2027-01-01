@@ -14,8 +14,6 @@ if (!baseURL) {
   );
 }
 
-const LATE = '**/portal-new-ticket-tab-title.spec.ts';
-
 export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.spec.ts',
@@ -37,10 +35,4 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     video: 'off',
   },
-  // portal-new-ticket-tab-title.spec.ts creates a ticket for Acme, which every Acme client sees. Its own project
-  // runs after all the others, so the suites that count Acme's seeded tickets (portal*.spec.ts) are not disturbed.
-  projects: [
-    { name: 'main', testIgnore: LATE },
-    { name: 'late', testMatch: LATE, dependencies: ['main'] },
-  ],
 });
