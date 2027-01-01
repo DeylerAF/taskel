@@ -33,6 +33,7 @@ import {
 import { isShareSpent, useAssistantStatus } from '@/hooks/use-assistant';
 import { ticketFormBridge, useAssistantChat } from '@/hooks/use-assistant-chat';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { useDocumentTitle } from '@/hooks/use-document-title';
 import { usePendingFiles } from '@/hooks/use-pending-files';
 import { usePortalProjects } from '@/hooks/use-portal';
 import { useCreateTicket, useUploadTicketFiles } from '@/hooks/use-tickets';
@@ -64,6 +65,7 @@ const CHANGED_MARK =
  */
 export function NewTicketPanel() {
   const t = useT();
+  useDocumentTitle(t('portal.newTicket'));
   const router = useRouter();
   const projects = usePortalProjects();
   const create = useCreateTicket();

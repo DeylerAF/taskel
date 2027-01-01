@@ -267,7 +267,9 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
 - **Tab title** (TK-1031): every page has the tab title `Taskel` (`APP_TITLE`, root layout metadata). The portal ticket view
   sets `<key> · <title>` (`ticketDocumentTitle`) through `useDocumentTitle` once it has the ticket, follows a changed
   title, and puts `Taskel` back when it unmounts. While the ticket loads, or when it cannot be shown, the title stays
-  `Taskel`.
+  `Taskel`. The portal new ticket page (TK-1032) sets `portal.newTicket` (`New ticket` / `Nuevo ticket`, following the
+  interface language) through `useDocumentTitle` and puts `Taskel` back when it unmounts; every other page still has
+  `Taskel`, except the ticket view.
 - **Build** (M2-0b): `pnpm build` runs `next build` and then `app/scripts/csp-hashes.mjs`, which writes `csp-hashes.txt`
   into the export: the SHA-256 hashes of the inline scripts of every page, from the final HTML. Every build regenerates it,
   because Next's RSC payload carries the build ID, which differs from build to build. A run that cannot read the export
