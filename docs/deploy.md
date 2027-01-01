@@ -116,17 +116,32 @@ first.
 ### The image on GitHub
 
 The workflow `.github/workflows/image.yml` builds the same image on GitHub and pushes it to the GitHub Container Registry as
-`ghcr.io/deyleraf/taskel`. It runs on every push to `main` and to `fragua/test`, on a version tag, and by hand. Every build is tagged
+`ghcr.io/deyleraf/taskel`. It runs on every push to `main`, `fragua/test` and `fragua/production`, on a version tag, and by hand. Every build is tagged
 `sha-<short commit>` and shows its commit on `/healthz`; the newest build of `main` is also tagged `main`, the newest of `fragua/test`
-is tagged `test`, and a version tag `v1.2.3` gives `1.2.3`. A server pulls it after `docker login ghcr.io` with a token that can read packages, so the Rust
+is tagged `test`, the newest of `fragua/production` is tagged `production`, and a version tag `v1.2.3` gives `1.2.3`. A server pulls it after `docker login ghcr.io` with a token that can read packages, so the Rust
 build never runs on the server. Pin a `sha-` tag in the installation, so that a restart or a pull never changes the version by
 surprise, and pick a commit whose `ci` run passed.
 
 ### The test installation
 
-The test installation is the exception: its `IMAGE_TAG` is `test`. The branch `fragua/test` is `main` with every change that waits for
+The test installation is an exception: its `IMAGE_TAG` is `test`. The branch `fragua/test` is `main` with every change that waits for
 its client's answer. Fragua writes that branch and nobody else pushes to it. After each push it waits for the `image` run, asks
 Coolify to deploy (`POST /api/v1/deploy?uuid=<service uuid>`, which pulls the image) and waits until `/healthz` shows the commit.
+
+### Releases by Fragua
+
+An installation that Fragua releases to has `production` as its `IMAGE_TAG`. The branch `fragua/production` is the commit it runs.
+Fragua writes that branch and nobody else pushes to it, except to release by hand (below). When a client accepts a change, Fragua
+merges it with `main` there, waits for the `ci` and `image` runs of that commit, asks Coolify to deploy and waits until `/healthz`
+shows the commit. Then `main` gets that commit. When it does not show, the branch and the installation go back to the commit
+before.
+
+A change with a migration is never released this way. A person releases it, and any other commit of `main` that should run now:
+
+1. Back up the database and the data volume.
+2. Once the `ci` and `image` runs of the commit pass on `main`, move the branch to it:
+   `git push --force-with-lease origin <commit>:refs/heads/fragua/production`.
+3. Once the two runs of that push pass, deploy the service in Coolify and check that `/healthz` shows the commit.
 
 ## Coolify behind a Cloudflare Tunnel
 
@@ -137,7 +152,7 @@ public traffic to Coolify's Traefik on the host's loopback, and Traefik forwards
 - **The compose stays the repository's.** Create the service with Coolify's API (`POST /api/v1/services`, the file in base64 as
   `docker_compose_raw`) and change it the same way (`PATCH /api/v1/services/<uuid>`), so the panel never holds a compose that the
   repository does not. It publishes no port on the host.
-- **Four variables**, set on the service: `IMAGE_TAG` (a `sha-` tag, see above), `TASKEL_PUBLIC_URL`, `POSTGRES_PASSWORD` (64
+- **Four variables**, set on the service: `IMAGE_TAG` (a `sha-` tag, or `production`, see above), `TASKEL_PUBLIC_URL`, `POSTGRES_PASSWORD` (64
   hexadecimal characters) and `TASKEL_SECRET_KEY` (`openssl rand -base64 32`). The master key lives in the service's variables and not
   in the data volume, so the volume's backups never carry it next to the database's; keep a copy of it apart, in a password
   manager. When Coolify reads the compose, it stores the message of each `${NAME:?message}` as the value of the variable, so set
@@ -156,7 +171,7 @@ public traffic to Coolify's Traefik on the host's loopback, and Traefik forwards
   limits count every request that comes through the tunnel as one source, as in the container section above.
 - **The first administrator**, on the host: `docker exec -i app-<service uuid> taskel-server create-admin --email <address>
   --name <name>`, with the password as one line of standard input (or typed, with `-it`).
-- **An update**: once the `image` and `ci` runs of the new commit pass, back up the database, set `IMAGE_TAG` to the new `sha-` tag
+- **An update** of an installation with a `sha-` tag (with `production`, see "Releases by Fragua"): once the `image` and `ci` runs of the new commit pass, back up the database, set `IMAGE_TAG` to the new `sha-` tag
   and restart the service (`POST /api/v1/services/<uuid>/restart`). The migrations run at start.
 - **Backups**, scheduled in Coolify: a daily `pg_dump` of the service's database (the database's Backups tab in the panel; the
   API's `/databases/<uuid>/backups` reaches standalone databases only) and a daily copy of the data volume
