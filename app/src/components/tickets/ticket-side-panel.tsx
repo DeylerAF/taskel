@@ -24,9 +24,9 @@ import { useProjects } from '@/hooks/use-projects';
 import { useUpdateStaffTicket, useUploadTicketFiles } from '@/hooks/use-tickets';
 import { useUsers } from '@/hooks/use-users';
 import { useTaskSheet } from '@/hooks/use-task-sheet';
-import { errorMessageKey } from '@/lib/api/errors';
+import { errorMessageKey, errorMessageKeyWith } from '@/lib/api/errors';
 import { checkFiles, describeRejections } from '@/lib/attachments';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime, formatDuration } from '@/lib/format';
 import { type MessageKey, type Translate, useI18n, useT } from '@/lib/i18n/i18n-provider';
 import {
@@ -77,14 +77,22 @@ function TicketFields({ ticket }: { ticket: TicketDetailDto }) {
   const update = useUpdateStaffTicket();
   const projects = useProjects({ client_id: ticket.client_id, archived: false, limit: 200 });
   const people = useUsers({ kind: 'staff', active: true, limit: 200 });
-  const busy = update.isPending;
+  const can = useCan();
+  const busy = update.isPending || !can('tickets_work');
 
   function change(body: UpdateTicket) {
     update.mutate(
       { key: ticket.key, body },
       {
         onSuccess: () => toast.success(t('tickets.saved')),
-        onError: (error) => toast.error(t(errorMessageKey(error))),
+        onError: (error) =>
+          toast.error(
+            t(
+              'assignee_id' in body
+                ? errorMessageKeyWith(error, { validation: 'common.assigneeRefused' })
+                : errorMessageKey(error),
+            ),
+          ),
       },
     );
   }
@@ -248,6 +256,7 @@ function TicketFields({ ticket }: { ticket: TicketDetailDto }) {
 function LinkedTasks({ ticket }: { ticket: TicketDetailDto }) {
   const t = useT();
   const sheet = useTaskSheet();
+  const can = useCan();
   const [creating, setCreating] = useState(false);
 
   return (
@@ -256,10 +265,12 @@ function LinkedTasks({ ticket }: { ticket: TicketDetailDto }) {
         <h2 id="ticket-tasks-title" className="text-sm font-semibold">
           {t('tickets.linkedTasks')}
         </h2>
-        <Button type="button" variant="outline" size="sm" onClick={() => setCreating(true)}>
-          <Plus />
-          {t('tickets.createTask')}
-        </Button>
+        {can('tasks_work') ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => setCreating(true)}>
+            <Plus />
+            {t('tickets.createTask')}
+          </Button>
+        ) : null}
       </div>
       {ticket.linked_tasks.length === 0 ? (
         <p className="text-muted-foreground">{t('tickets.noLinkedTasks')}</p>
@@ -295,6 +306,9 @@ function LinkedTasks({ ticket }: { ticket: TicketDetailDto }) {
 /** The files that hang on the ticket itself, and the picker that adds one to it. Files of a message are shown with it. */
 function TicketFiles({ ticket }: { ticket: TicketDetailDto }) {
   const t = useT();
+  const can = useCan();
+  // The client reads these files, so adding one is a reply to it (docs/permissions.md).
+  const canPublish = can('tickets_work') && can('tickets_reply');
   const upload = useUploadTicketFiles();
   const files = ticket.attachments.filter((file) => file.message_id === null);
 
@@ -308,32 +322,34 @@ function TicketFiles({ ticket }: { ticket: TicketDetailDto }) {
       ) : (
         <AttachmentList attachments={files} />
       )}
-      <AttachmentPicker
-        id="ticket-side-files"
-        disabled={upload.isPending}
-        onFiles={(incoming) => {
-          const { accepted, rejected } = checkFiles(incoming, ticket.attachments.length);
-          if (rejected.length > 0) {
-            toast.error(t('portal.filesNotAdded', { list: describeRejections(rejected, t) }));
-          }
-          if (accepted.length > 0) {
-            upload.mutate(
-              { key: ticket.key, files: accepted },
-              {
-                onSuccess: (refused) => {
-                  if (refused.length > 0) {
-                    toast.error(
-                      t('portal.filesNotAdded', { list: describeRejections(refused, t) }),
-                    );
-                  } else {
-                    toast.success(t('portal.fileAdded'));
-                  }
+      {canPublish ? (
+        <AttachmentPicker
+          id="ticket-side-files"
+          disabled={upload.isPending}
+          onFiles={(incoming) => {
+            const { accepted, rejected } = checkFiles(incoming, ticket.attachments.length);
+            if (rejected.length > 0) {
+              toast.error(t('portal.filesNotAdded', { list: describeRejections(rejected, t) }));
+            }
+            if (accepted.length > 0) {
+              upload.mutate(
+                { key: ticket.key, files: accepted },
+                {
+                  onSuccess: (refused) => {
+                    if (refused.length > 0) {
+                      toast.error(
+                        t('portal.filesNotAdded', { list: describeRejections(refused, t) }),
+                      );
+                    } else {
+                      toast.success(t('portal.fileAdded'));
+                    }
+                  },
                 },
-              },
-            );
-          }
-        }}
-      />
+              );
+            }
+          }}
+        />
+      ) : null}
     </section>
   );
 }

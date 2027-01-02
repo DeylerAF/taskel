@@ -20,23 +20,25 @@ import { useClient, useUpdateClient } from '@/hooks/use-clients';
 import { useInviteUser, useUpdateUser, useUsers } from '@/hooks/use-users';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKey, errorMessageKeyWith } from '@/lib/api/errors';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import type { ClientDto, UserDto } from '@/types/api';
 
-/** The roles an administrator may give a user of a client. */
+/** The roles that staff may give a user of a client. */
 const CLIENT_ADMIN_ROLES = ['client_admin', 'client_user'] as const;
 
 /**
- * `/clients/view/?id=`: one client with its details and its users. Members read it; administrators change the client,
- * its users, and add users to it (docs/milestones/M1-identity.md, App).
+ * `/clients/view/?id=`: one client with its details and its users. Changing the client and changing its users
+ * are two permissions (docs/permissions.md).
  */
 export function ClientDetail({ clientId }: { clientId: string }) {
   const t = useT();
   const { locale } = useI18n();
   const viewer = useCurrentUser();
-  const isAdmin = viewer.role === 'admin';
+  const can = useCan();
+  const canClient = can('clients_manage');
+  const canAccounts = can('client_accounts');
 
   const client = useClient(clientId);
   const users = useUsers({ client_id: clientId, limit: 200 });
@@ -99,8 +101,8 @@ export function ClientDetail({ clientId }: { clientId: string }) {
     onDeactivate: current.is_active ? () => setClientActive(false) : undefined,
   };
 
-  // A link needs an active client as well as an active account. An administrator cannot deactivate themselves.
-  const usersActions = isAdmin
+  // A link needs an active client as well as an active account. Nobody deactivates their own account.
+  const usersActions = canAccounts
     ? (user: UserDto): RowActions => ({
         onEdit: () => setEditingUser(user),
         onInvite: current.is_active && user.is_active ? () => createLink(user) : undefined,
@@ -124,7 +126,7 @@ export function ClientDetail({ clientId }: { clientId: string }) {
       <PageHeader
         title={current.name}
         actions={
-          isAdmin ? (
+          canClient ? (
             <RowActionButtons
               actions={clientActions}
               deactivateTitle={t('clients.deactivateTitle')}
@@ -133,7 +135,7 @@ export function ClientDetail({ clientId }: { clientId: string }) {
           ) : undefined
         }
       />
-      {isAdmin ? null : (
+      {canClient ? null : (
         <p className="text-sm text-muted-foreground">{t('clients.readOnlyHint')}</p>
       )}
 
@@ -168,7 +170,7 @@ export function ClientDetail({ clientId }: { clientId: string }) {
               <CardTitle>{t('clients.detailUsers')}</CardTitle>
               <CardDescription>{t('clients.detailUsersDescription')}</CardDescription>
             </div>
-            {isAdmin ? (
+            {canAccounts ? (
               <Button onClick={() => setAddingUser(true)} disabled={!current.is_active}>
                 <Plus aria-hidden="true" />
                 {t('clients.addUser')}
@@ -197,9 +199,11 @@ export function ClientDetail({ clientId }: { clientId: string }) {
         </CardContent>
       </Card>
 
-      {isAdmin ? (
+      {canClient ? (
+        <EditClientDialog client={editingClient} onClose={() => setEditingClient(null)} />
+      ) : null}
+      {canAccounts ? (
         <>
-          <EditClientDialog client={editingClient} onClose={() => setEditingClient(null)} />
           <CreateClientUserDialog
             open={addingUser}
             onOpenChange={setAddingUser}

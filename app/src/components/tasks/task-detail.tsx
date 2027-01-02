@@ -25,7 +25,8 @@ import { useProject } from '@/hooks/use-projects';
 import { useTask, useUpdateTask } from '@/hooks/use-tasks';
 import { useUsers } from '@/hooks/use-users';
 import { ApiError } from '@/lib/api/client';
-import { errorMessageKey } from '@/lib/api/errors';
+import { errorMessageKey, errorMessageKeyWith } from '@/lib/api/errors';
+import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import {
   TASK_KIND_LABEL_KEYS,
@@ -52,6 +53,8 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
   const task = useTask(taskKey);
   const project = useProject(projectKeyOf(taskKey));
   const update = useUpdateTask();
+  const canWork = useCan()('tasks_work');
+  const locked = update.isPending || !canWork;
   const people = useUsers({ kind: 'staff', active: true, limit: 200 });
   const activity = useActivity({ entity_key: taskKey });
   const [editingDescription, setEditingDescription] = useState(false);
@@ -77,7 +80,14 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
       { key: current?.key ?? taskKey, body },
       {
         onSuccess: () => onDone?.(),
-        onError: (error) => toast.error(t(errorMessageKey(error))),
+        onError: (error) =>
+          toast.error(
+            t(
+              'assignee_id' in body
+                ? errorMessageKeyWith(error, { validation: 'common.assigneeRefused' })
+                : errorMessageKey(error),
+            ),
+          ),
       },
     );
   }
@@ -119,7 +129,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
         <TitleField
           key={`${current.id}:${current.updated_at}`}
           title={current.title}
-          disabled={update.isPending}
+          disabled={locked}
           onSave={(title) => patch({ title })}
         />
       </header>
@@ -128,7 +138,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
         <FieldBox id="task-status" label={t('common.status')}>
           <Select
             value={current.status}
-            disabled={update.isPending}
+            disabled={locked}
             onValueChange={(next) => {
               if (isOneOf(TASK_STATUSES, next)) {
                 patch({ status: next });
@@ -150,7 +160,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
         <FieldBox id="task-priority" label={t('tasks.priorityLabel')}>
           <Select
             value={current.priority}
-            disabled={update.isPending}
+            disabled={locked}
             onValueChange={(next) => {
               if (isOneOf(TASK_PRIORITIES, next)) {
                 patch({ priority: next });
@@ -172,7 +182,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
         <FieldBox id="task-kind" label={t('common.type')}>
           <Select
             value={current.kind}
-            disabled={update.isPending}
+            disabled={locked}
             onValueChange={(next) => {
               if (isOneOf(TASK_KINDS, next)) {
                 patch({ kind: next });
@@ -194,7 +204,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
         <FieldBox id="task-assignee" label={t('tasks.assigneeLabel')}>
           <Select
             value={current.assignee_id ?? 'none'}
-            disabled={update.isPending}
+            disabled={locked}
             onValueChange={(next) => patch({ assignee_id: next === 'none' ? null : next })}
           >
             <SelectTrigger id="task-assignee" className="w-full">
@@ -213,7 +223,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
         <EstimateField
           key={`estimate:${current.updated_at}`}
           minutes={current.estimate_minutes}
-          disabled={update.isPending}
+          disabled={locked}
           onSave={(minutes) => patch({ estimate_minutes: minutes })}
         />
         <FieldBox id="task-due" label={t('tasks.dueDateLabel')}>
@@ -221,7 +231,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
             id="task-due"
             type="date"
             value={current.due_date ?? ''}
-            disabled={update.isPending}
+            disabled={locked}
             onChange={(event) =>
               patch({ due_date: event.target.value === '' ? null : event.target.value })
             }
@@ -234,7 +244,7 @@ export function TaskDetail({ taskKey, variant }: { taskKey: string; variant: 'sh
           <h3 id="task-description-title" className="text-sm font-semibold">
             {t('tasks.descriptionLabel')}
           </h3>
-          {editingDescription ? null : (
+          {editingDescription || !canWork ? null : (
             <Button
               variant="ghost"
               size="sm"

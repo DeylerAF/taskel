@@ -62,6 +62,7 @@ export const ENTITY_TYPE_LABEL_KEYS: Record<string, MessageKey | undefined> = {
   assistant: 'activity.entity.assistant',
   webhook: 'activity.entity.webhook',
   agent: 'activity.entity.agent',
+  profile: 'activity.entity.profile',
 };
 
 /** The action of an activity row, as a sentence. An action this list does not know is shown as its code. */
@@ -107,6 +108,9 @@ export const ACTIVITY_ACTION_LABEL_KEYS: Partial<Record<string, MessageKey>> = {
   'webhook.updated': 'activity.action.webhook.updated',
   'webhook.removed': 'activity.action.webhook.removed',
   'webhook.delivery_resent': 'activity.action.webhook.deliveryResent',
+  'profile.created': 'activity.action.profile.created',
+  'profile.updated': 'activity.action.profile.updated',
+  'profile.deleted': 'activity.action.profile.deleted',
   'agent.created': 'activity.action.agent.created',
   'agent.updated': 'activity.action.agent.updated',
   'agent.token_issued': 'activity.action.agent.tokenIssued',

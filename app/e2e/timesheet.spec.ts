@@ -135,7 +135,7 @@ test("a member reads a teammate's week without any change, and the server refuse
   const entry = main.locator('li').filter({ hasText: note });
   await expect(entry).toContainText('30 min');
   await expect(
-    main.getByText('Solo los administradores modifican las entradas de otras personas.', {
+    main.getByText('Tu perfil no permite cambiar estas entradas.', {
       exact: true,
     }),
   ).toBeVisible();

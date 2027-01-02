@@ -84,3 +84,8 @@ A change counts at once, for the sessions and tokens that are already open.
 `GET /auth/me` answers the caller's `permissions` and `scope_all`. `UserDto.access` holds the profile and the scope of a person, and is
 `null` for a reader without `team_manage`. The activity rows are `profile.created`, `profile.updated` and `profile.deleted`, read with
 `team_manage`; `user.created` and `user.updated` hold the old and the new access under `access`, which the other readers do not get.
+
+## Screens
+
+Settings → Administration → Profiles makes, copies, changes and deletes profiles. The form of an account chooses the profile and the
+scope. Each screen leaves out what the person may not do; the server checks it again.

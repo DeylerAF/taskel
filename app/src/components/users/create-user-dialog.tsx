@@ -1,7 +1,7 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from '@/lib/zod';
@@ -24,9 +24,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  AccessFields,
+  type AccessValue,
+  scopeInput,
+  scopeIsEmpty,
+} from '@/components/users/access-fields';
+import { useProfiles } from '@/hooks/use-profiles';
 import { useCreateUser } from '@/hooks/use-users';
 import { ROLES_BY_KIND, USER_KINDS, USER_ROLES } from '@/lib/accounts';
 import { errorMessageKeyWith } from '@/lib/api/errors';
+import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { KIND_LABEL_KEYS, ROLE_LABEL_KEYS } from '@/lib/labels';
 import { boundedText, isOneOf } from '@/lib/validation';
@@ -58,7 +66,7 @@ interface CreateUserDialogProps {
   onCreated: (inviteUrl: string) => void;
 }
 
-/** Creates an account of any kind (administrators, `/users/`). The new account gets its invitation link. */
+/** Creates an account (`/users/`), of the kinds the signed-in person manages. The new account gets its invitation link. */
 export function CreateUserDialog({
   open,
   onOpenChange,
@@ -69,7 +77,7 @@ export function CreateUserDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t('users.createTitle')}</DialogTitle>
           <DialogDescription>{t('users.createDescription')}</DialogDescription>
@@ -88,6 +96,11 @@ function CreateUserForm({
   onCreated: (inviteUrl: string) => void;
 }) {
   const t = useT();
+  const can = useCan();
+  const canTeam = can('team_manage');
+  const kinds = USER_KINDS.filter((item) =>
+    can(item === 'staff' ? 'team_manage' : 'client_accounts'),
+  );
   const create = useCreateUser();
 
   const schema = useMemo(
@@ -112,8 +125,23 @@ function CreateUserForm({
 
   const form = useForm<CreateUserValues>({
     resolver: zodResolver(schema),
-    defaultValues: EMPTY_ACCOUNT,
+    defaultValues: canTeam
+      ? EMPTY_ACCOUNT
+      : { ...EMPTY_ACCOUNT, kind: 'client', role: 'client_admin' },
   });
+  // A new person of the team starts as a member with the whole scope, when the signed-in person may give that.
+  const profiles = useProfiles(canTeam);
+  const member = profiles.data?.items.find(
+    (profile) => profile.builtin === 'member' && profile.permissions.every(can),
+  );
+  const [chosen, setChosen] = useState<AccessValue | null>(null);
+  const access: AccessValue = chosen ?? {
+    profileId: member?.id ?? '',
+    all: true,
+    clients: [],
+    projects: [],
+  };
+  const [sent, setSent] = useState(false);
   const kind = useWatch({ control: form.control, name: 'kind' });
   const roles = ROLES_BY_KIND[kind];
   const emailError = form.formState.errors.email?.message;
@@ -121,12 +149,21 @@ function CreateUserForm({
   const clientError = form.formState.errors.client_id?.message;
 
   const onSubmit = form.handleSubmit((values) => {
+    setSent(true);
+    const staff = values.kind === 'staff';
+    if (staff && (access.profileId === '' || scopeIsEmpty(access))) {
+      return;
+    }
+    const isAdmin = profiles.data?.items.some(
+      (profile) => profile.id === access.profileId && profile.builtin === 'admin',
+    );
     const body: CreateUser = {
       email: values.email,
       name: values.name,
       kind: values.kind,
-      role: values.role,
-      client_id: values.kind === 'client' ? values.client_id : null,
+      role: staff ? (isAdmin ? 'admin' : 'member') : values.role,
+      client_id: staff ? null : values.client_id,
+      ...(staff ? { profile_id: access.profileId, scope: scopeInput(access) } : {}),
     };
     create.mutate(body, {
       onSuccess: (created) => {
@@ -183,7 +220,7 @@ function CreateUserForm({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {USER_KINDS.map((item) => (
+                {kinds.map((item) => (
                   <SelectItem key={item} value={item}>
                     {t(KIND_LABEL_KEYS[item])}
                   </SelectItem>
@@ -220,34 +257,38 @@ function CreateUserForm({
           <FieldError id="new-user-client-error" message={clientError} />
         </div>
       ) : null}
-      <div className="flex flex-col gap-2">
-        <Label htmlFor="new-user-role">{t('common.role')}</Label>
-        <Controller
-          control={form.control}
-          name="role"
-          render={({ field }) => (
-            <Select
-              value={field.value}
-              onValueChange={(next) => {
-                if (isOneOf(USER_ROLES, next)) {
-                  field.onChange(next);
-                }
-              }}
-            >
-              <SelectTrigger id="new-user-role" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {roles.map((item) => (
-                  <SelectItem key={item} value={item}>
-                    {t(ROLE_LABEL_KEYS[item])}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        />
-      </div>
+      {kind === 'client' ? (
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="new-user-role">{t('common.role')}</Label>
+          <Controller
+            control={form.control}
+            name="role"
+            render={({ field }) => (
+              <Select
+                value={field.value}
+                onValueChange={(next) => {
+                  if (isOneOf(USER_ROLES, next)) {
+                    field.onChange(next);
+                  }
+                }}
+              >
+                <SelectTrigger id="new-user-role" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {roles.map((item) => (
+                    <SelectItem key={item} value={item}>
+                      {t(ROLE_LABEL_KEYS[item])}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          />
+        </div>
+      ) : (
+        <AccessFields idPrefix="new-user" value={access} showErrors={sent} onChange={setChosen} />
+      )}
       <DialogFooter>
         <Button type="submit" disabled={create.isPending}>
           {create.isPending ? t('common.saving') : t('users.createSubmit')}
@@ -268,7 +309,7 @@ interface CreateClientUserDialogProps {
   onCreated: (inviteUrl: string) => void;
 }
 
-/** Creates a client user of one client (the client page of an administrator, and `/portal/users/`). */
+/** Creates a client user of one client (the page of the client, and `/portal/users/`). */
 export function CreateClientUserDialog({
   open,
   onOpenChange,

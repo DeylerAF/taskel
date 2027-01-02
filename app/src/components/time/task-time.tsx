@@ -24,6 +24,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useStartTimer, useStopTimer, useTimeEntries, useTimer } from '@/hooks/use-time';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKey } from '@/lib/api/errors';
 import { formatDay, formatDuration } from '@/lib/format';
@@ -32,7 +33,7 @@ import type { TaskDetailDto } from '@/types/api';
 
 /**
  * The time of a task: what is logged against its estimate, the timer (start here, or stop it when it runs here), a
- * manual entry, and the entries of every person. A running timer on another task is switched only after the person
+ * manual entry, and the entries of every person, or only the caller's own (docs/permissions.md). A running timer on another task is switched only after the person
  * confirms (docs/milestones/M2-work-and-mcp.md, Rules: one running timer per user).
  */
 export function TaskTime({ task, archived }: { task: TaskDetailDto; archived: boolean }) {
@@ -41,7 +42,15 @@ export function TaskTime({ task, archived }: { task: TaskDetailDto; archived: bo
   const timer = useTimer();
   const start = useStartTimer();
   const stop = useStopTimer();
-  const entries = useTimeEntries({ task: task.key, user_id: 'all', limit: 50 });
+  const viewer = useCurrentUser();
+  const can = useCan();
+  const canWork = can('tasks_work');
+  const seesOthers = can('reports_view') || can('time_manage');
+  const entries = useTimeEntries({
+    task: task.key,
+    user_id: seesOthers ? 'all' : viewer.id,
+    limit: 50,
+  });
   const [logging, setLogging] = useState(false);
   const [switching, setSwitching] = useState(false);
 
@@ -108,7 +117,7 @@ export function TaskTime({ task, archived }: { task: TaskDetailDto; archived: bo
           >
             {t('tasks.stopTimer')}
           </Button>
-        ) : (
+        ) : canWork ? (
           <Button
             variant="outline"
             size="sm"
@@ -117,10 +126,12 @@ export function TaskTime({ task, archived }: { task: TaskDetailDto; archived: bo
           >
             {t('tasks.startTimer')}
           </Button>
-        )}
-        <Button variant="outline" size="sm" disabled={archived} onClick={() => setLogging(true)}>
-          {t('tasks.logTime')}
-        </Button>
+        ) : null}
+        {canWork ? (
+          <Button variant="outline" size="sm" disabled={archived} onClick={() => setLogging(true)}>
+            {t('tasks.logTime')}
+          </Button>
+        ) : null}
       </div>
       {archived ? (
         <p className="text-xs text-muted-foreground">{t('projects.archivedNotice')}</p>

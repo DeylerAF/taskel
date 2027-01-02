@@ -22,7 +22,7 @@ import { useTaskSheet } from '@/hooks/use-task-sheet';
 import { useDeleteTimeEntry, useTimeEntries } from '@/hooks/use-time';
 import { useUsers } from '@/hooks/use-users';
 import { errorMessageKey } from '@/lib/api/errors';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDay, formatDuration, formatWeekday, todayIn } from '@/lib/format';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { addDays, startOfWeek, weekDays } from '@/lib/week';
@@ -34,7 +34,7 @@ const WEEK_LIMIT = 200;
 /**
  * `/time/`: the weekly timesheet (docs/milestones/M2-work-and-mcp.md, App). The week runs Monday to Sunday in the zone of
  * the caller, and the entries group by the `work_date` the server returns, never by a day worked out here. Each person
- * writes their own entries; an admin also writes a team member's. Renders inside a `<Suspense>` boundary (static export).
+ * writes their own entries; the others' take permissions of their own (docs/permissions.md). Renders inside a `<Suspense>` boundary (static export).
  */
 export function TimesheetPanel() {
   const t = useT();
@@ -49,8 +49,9 @@ export function TimesheetPanel() {
   const weekEnd = days[6];
   const today = todayIn(viewer.timezone);
   const isSelf = personId === viewer.id;
-  // A member writes only their own entries; an admin writes anyone's (docs/milestones/M2-work-and-mcp.md, Rules).
-  const canEdit = isSelf || viewer.role === 'admin';
+  const can = useCan();
+  const canEdit = can(isSelf ? 'tasks_work' : 'time_manage');
+  const seesOthers = can('reports_view') || can('time_manage');
   const personFor = isSelf ? null : personId;
 
   const entries = useTimeEntries({
@@ -127,29 +128,31 @@ export function TimesheetPanel() {
           </p>
         </div>
 
-        <div className="flex flex-col gap-2 lg:w-72">
-          <Label htmlFor="timesheet-person">{t('time.person')}</Label>
-          <Select value={personId} onValueChange={setPersonId}>
-            <SelectTrigger id="timesheet-person" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {people.data ? (
-                people.data.items
-                  .filter((user) => user.is_active)
-                  .map((user) => (
-                    <SelectItem key={user.id} value={user.id}>
-                      {user.id === viewer.id
-                        ? t('timesheet.personYou', { name: user.name })
-                        : user.name}
-                    </SelectItem>
-                  ))
-              ) : (
-                <SelectItem value={viewer.id}>{viewer.name}</SelectItem>
-              )}
-            </SelectContent>
-          </Select>
-        </div>
+        {seesOthers ? (
+          <div className="flex flex-col gap-2 lg:w-72">
+            <Label htmlFor="timesheet-person">{t('time.person')}</Label>
+            <Select value={personId} onValueChange={setPersonId}>
+              <SelectTrigger id="timesheet-person" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {people.data ? (
+                  people.data.items
+                    .filter((user) => user.is_active)
+                    .map((user) => (
+                      <SelectItem key={user.id} value={user.id}>
+                        {user.id === viewer.id
+                          ? t('timesheet.personYou', { name: user.name })
+                          : user.name}
+                      </SelectItem>
+                    ))
+                ) : (
+                  <SelectItem value={viewer.id}>{viewer.name}</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : null}
       </div>
 
       {canEdit ? null : <p className="text-sm text-muted-foreground">{t('timesheet.readOnly')}</p>}

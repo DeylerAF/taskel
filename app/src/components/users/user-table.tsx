@@ -14,6 +14,7 @@ import { useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { KIND_LABEL_KEYS, ROLE_LABEL_KEYS } from '@/lib/labels';
+import { accessText } from '@/lib/permissions';
 import type { UserDto } from '@/types/api';
 
 interface UserTableProps {
@@ -50,8 +51,9 @@ export function UserTable({ items, showClient, actionsFor }: UserTableProps) {
       </TableHeader>
       <TableBody>
         {items.map((user) => {
-          // The first part is the client of the account (or its kind, on staff lists without a client), then the role.
-          const role = t(ROLE_LABEL_KEYS[user.role]);
+          // The first part is the client of the account (or its kind, on staff lists without a client), then the role. Whoever
+          // manages the team reads the profile of each person instead.
+          const role = user.access ? accessText(user.access, t) : t(ROLE_LABEL_KEYS[user.role]);
           const who = showClient ? (user.client_name ?? t(KIND_LABEL_KEYS[user.kind])) : null;
           const typeAndRole = who ? `${who} · ${role}` : role;
           return (

@@ -25,7 +25,8 @@ export function ProjectTable({
   actionsFor,
 }: {
   items: ProjectDto[];
-  actionsFor: (project: ProjectDto) => RowActions;
+  /** The actions of each row. Without this function the table has no actions column. */
+  actionsFor?: (project: ProjectDto) => RowActions;
 }) {
   const t = useT();
 
@@ -38,9 +39,11 @@ export function ProjectTable({
           <TableHead>{t('common.client')}</TableHead>
           <TableHead>{t('projects.columnOpen')}</TableHead>
           <TableHead>{t('common.status')}</TableHead>
-          <TableHead>
-            <span className="sr-only">{t('common.actions')}</span>
-          </TableHead>
+          {actionsFor ? (
+            <TableHead>
+              <span className="sr-only">{t('common.actions')}</span>
+            </TableHead>
+          ) : null}
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -69,9 +72,11 @@ export function ProjectTable({
                 {t(project.is_archived ? 'projects.archivedBadge' : 'common.active')}
               </Badge>
             </TableCell>
-            <TableCell>
-              <RowActionsMenu actions={actionsFor(project)} name={project.name} />
-            </TableCell>
+            {actionsFor ? (
+              <TableCell>
+                <RowActionsMenu actions={actionsFor(project)} name={project.name} />
+              </TableCell>
+            ) : null}
           </TableRow>
         ))}
       </TableBody>
