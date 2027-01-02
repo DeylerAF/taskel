@@ -60,6 +60,7 @@ test('the tab goes back to Taskel with the back-to-inbox link', async ({ page })
 test('the tab goes back to Taskel with the browser back button', async ({ page }) => {
   await signIn(page, SEED.member.email, seedPassword());
   await page.goto('/tickets/');
+  await page.getByRole('tab', { name: 'Todos', exact: true }).click();
   await page
     .getByRole('table')
     .getByRole('link', { name: /TK-1001/ })
@@ -88,7 +89,10 @@ test('a ticket that cannot be shown leaves the title at Taskel', async ({ page }
   await signIn(page, SEED.member.email, seedPassword());
   for (const id of ['TK-999999', 'hello']) {
     await page.goto(`/tickets/view/?id=${id}`);
-    await expect(page.getByRole('alert'), id).toBeVisible();
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'No hay ningún ticket con ese número.' }),
+      id,
+    ).toBeVisible();
     await expect(page, id).toHaveTitle(APP);
   }
 });
@@ -126,6 +130,7 @@ test('moving to another ticket never shows the title of the first one', async ({
   });
   await page.getByRole('link', { name: 'Volver a los tickets' }).click();
   await expect(page).toHaveURL(/\/tickets\/$/);
+  await page.getByRole('tab', { name: 'Todos', exact: true }).click();
   await page
     .getByRole('table')
     .getByRole('link', { name: /TK-1002/ })
