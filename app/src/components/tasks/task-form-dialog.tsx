@@ -28,7 +28,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useTaskSheet } from '@/hooks/use-task-sheet';
 import { useCreateTask } from '@/hooks/use-tasks';
 import { useUsers } from '@/hooks/use-users';
-import { errorMessageKey } from '@/lib/api/errors';
+import { errorMessageKeyWith } from '@/lib/api/errors';
 import { useT } from '@/lib/i18n/i18n-provider';
 import {
   TASK_KIND_LABEL_KEYS,
@@ -135,7 +135,15 @@ function TaskForm({ projectKey, onDone }: { projectKey: string; onDone: () => vo
         onDone();
         sheet.open(task.key);
       },
-      onError: (error) => toast.error(t(errorMessageKey(error))),
+      onError: (error) =>
+        toast.error(
+          t(
+            errorMessageKeyWith(
+              error,
+              body.assignee_id ? { validation: 'common.assigneeRefused' } : {},
+            ),
+          ),
+        ),
     });
   });
 

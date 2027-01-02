@@ -23,6 +23,7 @@ import { Input } from '@/components/ui/input';
 import { useTaskSheet } from '@/hooks/use-task-sheet';
 import { useCreateTask, useUpdateTask } from '@/hooks/use-tasks';
 import { errorMessageKey } from '@/lib/api/errors';
+import { useCan } from '@/lib/auth/auth-provider';
 import { formatDay } from '@/lib/format';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { TASK_PRIORITY_LABEL_KEYS, TASK_STATUS_LABEL_KEYS } from '@/lib/labels';
@@ -57,7 +58,7 @@ export function TaskBoard({
 }: {
   projectKey: string;
   tasks: TaskDto[];
-  /** An archived project takes no new tasks: its columns show their cards, but no quick add. */
+  /** No new tasks (an archived project, or somebody who only reads): the columns show their cards, but no quick add. */
   locked: boolean;
 }) {
   const t = useT();
@@ -398,8 +399,10 @@ function DraggableCard({
   keyboard: KeyboardDrag;
 }) {
   const sheet = useTaskSheet();
+  const canWork = useCan()('tasks_work');
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: task.key,
+    disabled: !canWork,
     data: { status: task.status },
   });
   // The drag sensor's keydown handler starts a keyboard drag on Space.
@@ -441,7 +444,8 @@ function DraggableCard({
         transform: transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined,
       }}
       className={cn(
-        'cursor-grab touch-none rounded-lg border border-border bg-card p-3 text-left text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+        canWork ? 'cursor-grab touch-none' : 'cursor-pointer',
+        'rounded-lg border border-border bg-card p-3 text-left text-sm shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
         isDragging && 'opacity-40',
         pending && 'opacity-60',
       )}

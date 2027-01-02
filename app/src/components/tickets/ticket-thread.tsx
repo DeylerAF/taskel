@@ -14,7 +14,7 @@ import { useEarlierItems } from '@/hooks/use-earlier-items';
 import { useDiscardDraft, useEditDraft, useSendDraft } from '@/hooks/use-tickets';
 import { errorMessageKey } from '@/lib/api/errors';
 import { listEarlierMessages } from '@/lib/api/tickets';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_LIMITS } from '@/lib/tickets';
@@ -158,6 +158,7 @@ function DraftMessage({
   const t = useT();
   const { locale } = useI18n();
   const viewer = useCurrentUser();
+  const can = useCan();
   const edit = useEditDraft();
   const send = useSendDraft();
   const discard = useDiscardDraft();
@@ -253,7 +254,7 @@ function DraftMessage({
 
       <AttachmentList attachments={files} />
 
-      {editing ? null : (
+      {editing || !can('tickets_work') ? null : (
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             type="button"
@@ -268,26 +269,28 @@ function DraftMessage({
           >
             {t('common.edit')}
           </Button>
-          <ConfirmAction
-            trigger={
-              <Button type="button" size="sm" disabled={busy}>
-                {t('tickets.sendDraft')}
-              </Button>
-            }
-            title={t('tickets.sendTitle')}
-            description={t('tickets.sendDescription')}
-            confirmLabel={t('tickets.sendConfirm')}
-            confirmVariant="default"
-            onConfirm={() =>
-              send.mutate(
-                { key: ticketKey, id: draft.id },
-                {
-                  onSuccess: () => toast.success(t('tickets.draftSent')),
-                  onError: (error) => toast.error(t(errorMessageKey(error))),
-                },
-              )
-            }
-          />
+          {can('tickets_reply') ? (
+            <ConfirmAction
+              trigger={
+                <Button type="button" size="sm" disabled={busy}>
+                  {t('tickets.sendDraft')}
+                </Button>
+              }
+              title={t('tickets.sendTitle')}
+              description={t('tickets.sendDescription')}
+              confirmLabel={t('tickets.sendConfirm')}
+              confirmVariant="default"
+              onConfirm={() =>
+                send.mutate(
+                  { key: ticketKey, id: draft.id },
+                  {
+                    onSuccess: () => toast.success(t('tickets.draftSent')),
+                    onError: (error) => toast.error(t(errorMessageKey(error))),
+                  },
+                )
+              }
+            />
+          ) : null}
           <ConfirmAction
             trigger={
               <Button type="button" variant="outline" size="sm" disabled={busy}>

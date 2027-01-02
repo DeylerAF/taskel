@@ -6,7 +6,7 @@ import { useClients } from '@/hooks/use-clients';
 import { useDashboardUrl, periodOf } from '@/hooks/use-dashboard-url';
 import { useProjects } from '@/hooks/use-projects';
 import { useUsers } from '@/hooks/use-users';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { todayIn } from '@/lib/format';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { ROLE_LABEL_KEYS } from '@/lib/labels';
@@ -24,6 +24,8 @@ import { TimeSection } from './time-section';
 export function StaffDashboard() {
   const t = useT();
   const user = useCurrentUser();
+  // The reports, and the time of everybody, take a permission (docs/permissions.md). Without it the home keeps the headline figures.
+  const seesReports = useCan()('reports_view');
   const { state, update } = useDashboardUrl();
   const { range, problem } = periodOf(state, todayIn(user.timezone));
   const scope: DashboardScope = {
@@ -31,7 +33,7 @@ export function StaffDashboard() {
     enabled: problem === null,
     project: state.project,
     client: state.client,
-    person: state.person,
+    person: seesReports ? state.person : null,
   };
 
   // The choices of the filters: every project, client and staff member the list endpoints hold (200 at most of each).
@@ -70,15 +72,19 @@ export function StaffDashboard() {
         person={state.person}
         projects={projectOptions}
         clients={clientOptions}
-        people={personOptions}
+        people={seesReports ? personOptions : null}
         onChange={update}
       />
       {scope.enabled ? (
         <>
-          <KpiSection scope={scope} />
-          <TimeSection scope={scope} />
-          <TaskSection scope={scope} />
-          <TicketSection scope={scope} />
+          <KpiSection scope={scope} team={seesReports} />
+          {seesReports ? (
+            <>
+              <TimeSection scope={scope} />
+              <TaskSection scope={scope} />
+              <TicketSection scope={scope} />
+            </>
+          ) : null}
         </>
       ) : null}
     </div>

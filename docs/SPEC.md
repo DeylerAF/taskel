@@ -333,9 +333,11 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
   The browser keeps only the session id (`qd.assistantSession`), a per-viewer convenience; the conversation itself lives on the server.
   An answer shows its links as plain text, the link's text and its address (`MarkdownText` with `links="text"`, M5-0A, item 11), and
   the text of an answer that spans model turns is one bubble, as the server stores it (M5-0A, item 13).
-- **Administration** (M6-P): `settings/administration/` is for staff administrators only (`user.role === 'admin'`). Its layout
-  shows the forbidden state to anyone else and keeps the address; the settings show its entry to administrators alone. A section
-  is one entry of that layout and one page below it.
+- **Permissions on screen** (`docs/permissions.md`): `useCan()` of the auth provider answers from `/auth/me` what the person may do. A
+  control the server would refuse is not shown, or is disabled when it also shows a value. No component reads `user.role` to decide it.
+- **Administration** (M6-P): each section of `settings/administration/` names the permission that opens it
+  (`lib/administration.ts`). The layout shows the forbidden state to anyone else and keeps the address; the settings show the entry to
+  whoever may open one of its sections. A section is one entry of that list and one page below the layout.
 - **Write-only secrets** (M6-P): a provider key is typed into a password field that is never pre-filled, and the page stores it
   nowhere. It goes out in one request made as a plain call, not as a TanStack mutation (a mutation keeps its variables in the
   cache); the field is emptied when the request ends. A key is never in an address, in web storage, in the query cache or in an

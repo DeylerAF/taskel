@@ -18,21 +18,25 @@ import {
 import { UserTable } from '@/components/users/user-table';
 import { useClients } from '@/hooks/use-clients';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { useProfiles } from '@/hooks/use-profiles';
 import { useInviteUser, useUpdateUser, useUsers } from '@/hooks/use-users';
 import { activeParam } from '@/lib/accounts';
 import { errorMessageKey, errorMessageKeyWith } from '@/lib/api/errors';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import type { UserDto } from '@/types/api';
 
 /**
- * `/users/`: the accounts of staff and of the clients. Administrators create, edit, send links and deactivate. Members
- * read the list, with no action on it (docs/milestones/M1-identity.md, App).
+ * `/users/`: the accounts of staff and of the clients. Whoever manages the team, or the
+ * accounts of the clients, creates, edits, sends links and deactivates them; the others read the list (docs/permissions.md).
  */
 export function UsersPanel() {
   const t = useT();
   const viewer = useCurrentUser();
-  const isAdmin = viewer.role === 'admin';
+  const can = useCan();
+  const team = can('team_manage');
+  const canManage = team || can('client_accounts');
+  const profiles = useProfiles(team);
 
   const [values, setValues] = useState<UserFilterValues>(EMPTY_USER_FILTERS);
   const search = useDebouncedValue(values.search.trim(), 300);
@@ -80,15 +84,28 @@ export function UsersPanel() {
     );
   }
 
-  // An administrator cannot deactivate their own account (the server refuses it, so the button is not shown).
-  const actionsFor = isAdmin
-    ? (user: UserDto): RowActions => ({
-        onEdit: () => setEditing(user),
-        onInvite: canInvite(user) ? () => createLink(user) : undefined,
-        onActivate: user.is_active ? undefined : () => setActive(user, true),
-        onDeactivate:
-          user.is_active && user.id !== viewer.id ? () => setActive(user, false) : undefined,
-      })
+  /** Nobody manages the account of somebody who may do more than they may (docs/permissions.md). */
+  const mayManage = (user: UserDto): boolean =>
+    user.kind === 'client'
+      ? can('client_accounts')
+      : team &&
+        (profiles.data?.items ?? []).some(
+          (profile) =>
+            profile.id === user.access?.profile_id && profile.permissions.every((one) => can(one)),
+        );
+
+  // Nobody deactivates their own account (the server refuses it, so the button is not shown).
+  const actionsFor = canManage
+    ? (user: UserDto): RowActions =>
+        mayManage(user)
+          ? {
+              onEdit: () => setEditing(user),
+              onInvite: canInvite(user) ? () => createLink(user) : undefined,
+              onActivate: user.is_active ? undefined : () => setActive(user, true),
+              onDeactivate:
+                user.is_active && user.id !== viewer.id ? () => setActive(user, false) : undefined,
+            }
+          : {}
     : undefined;
 
   const items = users.data?.items ?? [];
@@ -99,7 +116,7 @@ export function UsersPanel() {
         title={t('users.title')}
         description={t('users.description')}
         actions={
-          isAdmin ? (
+          canManage ? (
             <Button onClick={() => setCreating(true)}>
               <UserPlus aria-hidden="true" />
               {t('users.new')}
@@ -107,7 +124,9 @@ export function UsersPanel() {
           ) : undefined
         }
       />
-      {isAdmin ? null : <p className="text-sm text-muted-foreground">{t('users.readOnlyHint')}</p>}
+      {canManage ? null : (
+        <p className="text-sm text-muted-foreground">{t('users.readOnlyHint')}</p>
+      )}
       <UserFilterBar values={values} onChange={setValues} staff clients={clientList} />
 
       {users.isPending ? <Skeleton className="h-48 w-full" /> : null}
@@ -128,7 +147,7 @@ export function UsersPanel() {
         </p>
       ) : null}
 
-      {isAdmin ? (
+      {canManage ? (
         <>
           <CreateUserDialog
             open={creating}

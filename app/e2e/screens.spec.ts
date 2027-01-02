@@ -108,7 +108,7 @@ test('the member and client screens', async ({ page }) => {
   await signIn(page, SEED.member.email, seedPassword());
   await mainNavigation(page).getByRole('link', { name: 'Usuarios', exact: true }).click();
   await expect(
-    page.getByText('Solo los administradores pueden crear usuarios ni cambiar sus datos.'),
+    page.getByText('Tu perfil no permite crear usuarios ni cambiar sus datos.'),
   ).toBeVisible();
   await capture(page, '12-member-users');
 

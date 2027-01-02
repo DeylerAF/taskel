@@ -1,6 +1,6 @@
 import { expect, test } from './support/test';
 import { SEED } from './support/accounts';
-import { apiSignIn, bearer } from './support/api';
+import { apiCreateUser, apiFindUser, apiSignIn, bearer } from './support/api';
 import { seedPassword, uniqueSuffix } from './support/config';
 import { randomProjectKey } from './support/work';
 import { mainNavigation, signIn } from './support/ui';
@@ -56,16 +56,28 @@ test('a person is put in charge of a project from its page', async ({ page, requ
     headers: bearer(token),
   });
   expect(created.status(), 'create the project').toBe(201);
-  const people = await request.get('/api/v1/users?kind=staff&active=true&agent=false', {
-    headers: bearer(token),
+  const person = SEED.member;
+  // Somebody who sees Acme alone, so not this project.
+  const acme = await apiFindUser(request, token, SEED.acmeUser.email);
+  const outsider = `Externo ${uniqueSuffix()}`;
+  await apiCreateUser(request, token, {
+    email: `externo-${uniqueSuffix()}@taskel.test`,
+    name: outsider,
+    kind: 'staff',
+    role: 'member',
+    client_id: null,
+    scope: { all: false, clients: [acme.client_id!] },
   });
-  const person = ((await people.json()) as { items: { id: string; name: string }[] }).items[0]!;
 
   await signIn(page, SEED.admin.email, seedPassword());
   await page.goto(`/projects/view/?key=${key}`);
   await expect(page.getByText('Persona encargada: Nadie', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Editar proyecto', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Editar proyecto', exact: true });
+  await dialog.getByLabel('Persona encargada', { exact: true }).click();
+  await page.getByRole('option', { name: outsider, exact: true }).click();
+  await dialog.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText(/^Esa persona no puede llevar este trabajo/)).toBeVisible();
   await dialog.getByLabel('Persona encargada', { exact: true }).click();
   await page.getByRole('option', { name: person.name, exact: true }).click();
   await dialog.getByRole('button', { name: 'Guardar', exact: true }).click();

@@ -17,7 +17,7 @@ import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useMarkTicketRead, useStaffTicket } from '@/hooks/use-tickets';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKey } from '@/lib/api/errors';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
 import { type MessageKey, useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_KIND_LABEL_KEYS, TICKET_PRIORITY_LABEL_KEYS } from '@/lib/labels';
@@ -50,6 +50,7 @@ export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
   const t = useT();
   const { locale } = useI18n();
   const viewer = useCurrentUser();
+  const canWork = useCan()('tickets_work');
   const query = useStaffTicket(ticketKey);
   const { mutate: markRead } = useMarkTicketRead();
   const ticket = query.data;
@@ -101,16 +102,18 @@ export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
             <p className="font-mono text-sm text-muted-foreground">{ticket.key}</p>
             <h1 className="text-2xl font-semibold tracking-tight break-words">{ticket.title}</h1>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="shrink-0"
-            onClick={() => setEditing(true)}
-          >
-            <Pencil aria-hidden="true" />
-            {t('tickets.editTitle')}
-          </Button>
+          {canWork ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              onClick={() => setEditing(true)}
+            >
+              <Pencil aria-hidden="true" />
+              {t('tickets.editTitle')}
+            </Button>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <StaffStatusBadge status={ticket.status} />
@@ -176,7 +179,9 @@ export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
             attachments={ticket.attachments}
             total={ticket.messages_total}
           />
-          <TicketComposer ticketKey={ticket.key} filesHeld={ticket.attachments.length} />
+          {canWork ? (
+            <TicketComposer ticketKey={ticket.key} filesHeld={ticket.attachments.length} />
+          ) : null}
         </div>
 
         <TicketSidePanel ticket={ticket} />

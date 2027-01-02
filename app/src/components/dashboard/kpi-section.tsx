@@ -21,7 +21,14 @@ import { viewOf } from './query-view';
  * The headline figures (`GET /reports/summary`), in three groups: time, tasks and tickets. They cover the range and follow the
  * project, client and person filters; the caller's own figures and the current ones are named in the section's note.
  */
-export function KpiSection({ scope }: { scope: DashboardScope }) {
+export function KpiSection({
+  scope,
+  team,
+}: {
+  scope: DashboardScope;
+  /** False for a person who reads only their own time: the figures of the team's time are left out. */
+  team: boolean;
+}) {
   const t = useT();
   const { locale } = useI18n();
   const view = viewOf(useReportSummary(summaryFilters(scope), scope.enabled), t);
@@ -67,18 +74,22 @@ export function KpiSection({ scope }: { scope: DashboardScope }) {
               : undefined
           }
         />
-        <StatTile
-          label={t('dashboard.kpi.teamHours')}
-          value={summary ? hours(summary.team_minutes) : placeholder}
-        />
-        <StatTile
-          label={t('dashboard.kpi.billableHours')}
-          value={summary ? hours(summary.billable_minutes) : placeholder}
-        />
-        <StatTile
-          label={t('dashboard.kpi.peopleWithTime')}
-          value={summary ? count(summary.people_with_time) : placeholder}
-        />
+        {team ? (
+          <>
+            <StatTile
+              label={t('dashboard.kpi.teamHours')}
+              value={summary ? hours(summary.team_minutes) : placeholder}
+            />
+            <StatTile
+              label={t('dashboard.kpi.billableHours')}
+              value={summary ? hours(summary.billable_minutes) : placeholder}
+            />
+            <StatTile
+              label={t('dashboard.kpi.peopleWithTime')}
+              value={summary ? count(summary.people_with_time) : placeholder}
+            />
+          </>
+        ) : null}
       </KpiGroup>
 
       <KpiGroup title={t('dashboard.kpi.groupTasks')} columns="xl:grid-cols-3" dimmed={view.dimmed}>

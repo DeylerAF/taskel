@@ -17,18 +17,18 @@ import { useClients, useUpdateClient } from '@/hooks/use-clients';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { activeParam, type StatusFilter } from '@/lib/accounts';
 import { errorMessageKey } from '@/lib/api/errors';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useAuth, useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import type { ClientDto } from '@/types/api';
 
 /**
- * `/clients/`: the client organisations. Administrators create, edit and (de)activate them; members read the list
- * (docs/milestones/M1-identity.md, App).
+ * `/clients/`: the client organisations. Whoever manages clients edits and (de)activates them, and creates them
+ * with the whole scope; the others read the list (docs/permissions.md).
  */
 export function ClientsPanel() {
   const t = useT();
-  const viewer = useCurrentUser();
-  const isAdmin = viewer.role === 'admin';
+  const { scopeAll } = useAuth();
+  const canManage = useCan()('clients_manage');
 
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -53,7 +53,7 @@ export function ClientsPanel() {
     );
   }
 
-  const actionsFor = isAdmin
+  const actionsFor = canManage
     ? (client: ClientDto): RowActions => ({
         onEdit: () => setEditing(client),
         onActivate: client.is_active ? undefined : () => setActive(client, true),
@@ -69,7 +69,7 @@ export function ClientsPanel() {
         title={t('clients.title')}
         description={t('clients.description')}
         actions={
-          isAdmin ? (
+          canManage && scopeAll ? (
             <Button onClick={() => setCreating(true)}>
               <Plus aria-hidden="true" />
               {t('clients.new')}
@@ -77,7 +77,7 @@ export function ClientsPanel() {
           ) : undefined
         }
       />
-      {isAdmin ? null : (
+      {canManage ? null : (
         <p className="text-sm text-muted-foreground">{t('clients.readOnlyHint')}</p>
       )}
 
@@ -113,7 +113,7 @@ export function ClientsPanel() {
         </p>
       ) : null}
 
-      {isAdmin ? (
+      {canManage ? (
         <>
           <CreateClientDialog open={creating} onOpenChange={setCreating} />
           <EditClientDialog client={editing} onClose={() => setEditing(null)} />

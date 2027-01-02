@@ -30,7 +30,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useClients } from '@/hooks/use-clients';
 import { useUsers } from '@/hooks/use-users';
 import { useCreateProject, useUpdateProject } from '@/hooks/use-projects';
-import { errorMessageKey, errorMessageKeyWith } from '@/lib/api/errors';
+import { errorMessageKeyWith } from '@/lib/api/errors';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { boundedText } from '@/lib/validation';
 import type { CreateProject, ProjectDto, UpdateProject } from '@/types/api';
@@ -40,6 +40,9 @@ const INTERNAL = 'internal';
 
 /** The value of a project with nobody in charge in the person select. */
 const NOBODY = 'nobody';
+
+/** What a refused save says when it names a person: the other fields are checked before they are sent. */
+const LEAD_REFUSED = { validation: 'common.assigneeRefused' } as const;
 
 interface ProjectDialogProps {
   open: boolean;
@@ -130,7 +133,14 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
           router.push(`/projects/view/?key=${encodeURIComponent(created.key)}`);
         },
         onError: (error) =>
-          toast.error(t(errorMessageKeyWith(error, { conflict: 'projects.keyTaken' }))),
+          toast.error(
+            t(
+              errorMessageKeyWith(error, {
+                conflict: 'projects.keyTaken',
+                ...(leadId === null ? {} : LEAD_REFUSED),
+              }),
+            ),
+          ),
       });
       return;
     }
@@ -162,7 +172,8 @@ function ProjectForm({ project, onDone }: { project: ProjectDto | null; onDone: 
           toast.success(t('projects.saved'));
           onDone();
         },
-        onError: (error) => toast.error(t(errorMessageKey(error))),
+        onError: (error) =>
+          toast.error(t(errorMessageKeyWith(error, body.lead_id ? LEAD_REFUSED : {}))),
       },
     );
   });

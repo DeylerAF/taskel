@@ -1,7 +1,7 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from '@/lib/zod';
@@ -26,6 +26,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  AccessFields,
+  type AccessValue,
+  accessValue,
+  sameScope,
+  scopeInput,
+  scopeIsEmpty,
+} from '@/components/users/access-fields';
 import { useUpdateUser } from '@/hooks/use-users';
 import { ROLES_BY_KIND, USER_ROLES } from '@/lib/accounts';
 import { errorMessageKeyWith } from '@/lib/api/errors';
@@ -38,15 +46,15 @@ import type { UpdateUser, UserDto } from '@/types/api';
 interface EditUserDialogProps {
   /** The account to edit, or null while the dialog is closed. */
   user: UserDto | null;
-  /** The signed-in person. Their own account keeps its administrator role and stays active. */
+  /** The signed-in person. Their own account keeps its access and stays active. */
   viewerId: string;
-  /** Administrators may change the role of an account. A client admin changes only the name and the activity. */
+  /** Staff change the access of an account too: a profile and a scope, or the role of a client user. A client admin does not. */
   canChangeRole: boolean;
   onClose: () => void;
 }
 
 /**
- * Edits an account: its name, its role and whether it is active (docs/milestones/M1-identity.md, Rules). Only the
+ * Edits an account: its name, its access (docs/permissions.md) and whether it is active (docs/milestones/M1-identity.md, Rules). Only the
  * fields that changed are sent, and the server records each change.
  */
 export function EditUserDialog({ user, viewerId, canChangeRole, onClose }: EditUserDialogProps) {
@@ -59,7 +67,7 @@ export function EditUserDialog({ user, viewerId, canChangeRole, onClose }: EditU
         }
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
         {user ? (
           <EditUserForm
             key={user.id}
@@ -103,11 +111,26 @@ function EditUserForm({
     resolver: zodResolver(schema),
     defaultValues: { name: user.name, role: user.role, is_active: user.is_active },
   });
+  const before = user.access ? accessValue(user.access) : null;
+  const [access, setAccess] = useState<AccessValue | null>(before);
+  const [sent, setSent] = useState(false);
   const nameError = form.formState.errors.name?.message;
   const roleOptions = ROLES_BY_KIND[user.kind];
 
   const onSubmit = form.handleSubmit((values) => {
+    setSent(true);
     const body: UpdateUser = {};
+    if (canChangeRole && access && before) {
+      if (scopeIsEmpty(access)) {
+        return;
+      }
+      if (access.profileId !== before.profileId) {
+        body.profile_id = access.profileId;
+      }
+      if (!sameScope(access, before)) {
+        body.scope = scopeInput(access);
+      }
+    }
     if (values.name !== user.name) {
       body.name = values.name;
     }
@@ -149,7 +172,7 @@ function EditUserForm({
       <form noValidate className="flex flex-col gap-4" onSubmit={onSubmit}>
         <dl className="grid gap-4 sm:grid-cols-2">
           <DetailItem label={t('common.email')} value={user.email} />
-          {canChangeRole ? null : (
+          {canChangeRole && (access !== null || user.kind === 'client') ? null : (
             <DetailItem label={t('common.role')} value={t(ROLE_LABEL_KEYS[user.role])} />
           )}
         </dl>
@@ -164,7 +187,7 @@ function EditUserForm({
           />
           <FieldError id="edit-user-name-error" message={nameError} />
         </div>
-        {canChangeRole ? (
+        {canChangeRole && user.kind === 'client' ? (
           <div className="flex flex-col gap-2">
             <Label htmlFor="edit-user-role">{t('common.role')}</Label>
             <Controller
@@ -194,6 +217,21 @@ function EditUserForm({
               )}
             />
           </div>
+        ) : null}
+        {canChangeRole && access ? (
+          <>
+            <AccessFields
+              idPrefix="edit-user"
+              value={access}
+              current={user.access}
+              disabled={isSelf}
+              showErrors={sent}
+              onChange={setAccess}
+            />
+            {isSelf ? (
+              <p className="text-sm text-muted-foreground">{t('access.selfHint')}</p>
+            ) : null}
+          </>
         ) : null}
         <Controller
           control={form.control}

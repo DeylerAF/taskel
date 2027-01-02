@@ -24,6 +24,7 @@ import { useProjects } from '@/hooks/use-projects';
 import { useStaffTicketList } from '@/hooks/use-tickets';
 import type { StaffTicketFilters } from '@/lib/api/tickets';
 import { errorMessageKey } from '@/lib/api/errors';
+import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import {
   STAFF_TICKET_TAB_LABEL_KEYS,
@@ -60,6 +61,7 @@ export function StaffInbox() {
   const [project, setProject] = useState('all');
   const [client, setClient] = useState('all');
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const canWork = useCan()('tickets_work');
   const query = useDebouncedValue(search.trim(), 300);
 
   const clients = useClients({ limit: 200 });
@@ -86,12 +88,14 @@ export function StaffInbox() {
         title={t('tickets.title')}
         description={t('tickets.description')}
         actions={
-          <Button asChild>
-            <Link href="/tickets/new/">
-              <Plus />
-              {t('tickets.new')}
-            </Link>
-          </Button>
+          canWork ? (
+            <Button asChild>
+              <Link href="/tickets/new/">
+                <Plus />
+                {t('tickets.new')}
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 

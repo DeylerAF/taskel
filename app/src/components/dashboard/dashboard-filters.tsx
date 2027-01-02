@@ -87,7 +87,8 @@ export function DashboardFilters({
   person: string | null;
   projects: FilterOption[];
   clients: FilterOption[];
-  people: FilterOption[];
+  /** Null for a person who reads only their own time: the filter is left out. */
+  people: FilterOption[] | null;
   onChange: (patch: DashboardPatch) => void;
 }) {
   const t = useT();
@@ -196,24 +197,26 @@ export function DashboardFilters({
             </SelectContent>
           </Select>
         </FilterField>
-        <FilterField id="dashboard-person" label={t('dashboard.personLabel')}>
-          <Select
-            value={person ?? EVERY}
-            onValueChange={(value) => onChange({ person: value === EVERY ? null : value })}
-          >
-            <SelectTrigger id="dashboard-person" className="min-w-36">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={EVERY}>{t('dashboard.allPeople')}</SelectItem>
-              {withCurrent(people, person).map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </FilterField>
+        {people ? (
+          <FilterField id="dashboard-person" label={t('dashboard.personLabel')}>
+            <Select
+              value={person ?? EVERY}
+              onValueChange={(value) => onChange({ person: value === EVERY ? null : value })}
+            >
+              <SelectTrigger id="dashboard-person" className="min-w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={EVERY}>{t('dashboard.allPeople')}</SelectItem>
+                {withCurrent(people, person).map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FilterField>
+        ) : null}
       </div>
       {problem !== null ? (
         <p role="alert" className="text-sm text-destructive">

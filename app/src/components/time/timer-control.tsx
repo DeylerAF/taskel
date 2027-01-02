@@ -23,6 +23,7 @@ import { errorMessageKey } from '@/lib/api/errors';
 import { getProject } from '@/lib/api/projects';
 import { getTimer } from '@/lib/api/time';
 import { formatElapsed, instantMillis } from '@/lib/format';
+import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import type { TaskDto, TimeEntryDto } from '@/types/api';
 
@@ -38,6 +39,7 @@ export function TimerControl() {
   const start = useStartTimer();
   const stop = useStopTimer();
   const queryClient = useQueryClient();
+  const canWork = useCan()('tasks_work');
   const [picking, setPicking] = useState(false);
 
   // The mutations live here, not in the running row: the row leaves the screen when the timer stops, and the
@@ -115,7 +117,7 @@ export function TimerControl() {
     <>
       {running ? (
         <RunningTimer entry={running} stopping={stop.isPending} onStop={stopRunning} />
-      ) : (
+      ) : canWork ? (
         <Button
           variant="outline"
           size="sm"
@@ -125,7 +127,7 @@ export function TimerControl() {
           <Play aria-hidden="true" />
           <span className="hidden sm:inline">{t('tasks.startTimer')}</span>
         </Button>
-      )}
+      ) : null}
       <Dialog open={picking && running === null} onOpenChange={setPicking}>
         <DialogContent>
           <DialogHeader>

@@ -11,7 +11,7 @@ import { useAddTaskComment } from '@/hooks/use-tasks';
 import { errorMessageKey } from '@/lib/api/errors';
 import { listEarlierTaskComments } from '@/lib/api/tasks';
 import { formatDateTime } from '@/lib/format';
-import { useCurrentUser } from '@/lib/auth/auth-provider';
+import { useCan, useCurrentUser } from '@/lib/auth/auth-provider';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import type { TaskCommentDto } from '@/types/api';
 
@@ -35,6 +35,7 @@ export function TaskComments({
   const t = useT();
   const { locale } = useI18n();
   const viewer = useCurrentUser();
+  const canWork = useCan()('tasks_work');
   const add = useAddTaskComment();
   const list = useRef<HTMLUListElement>(null);
   const earlier = useEarlierItems({
@@ -107,36 +108,38 @@ export function TaskComments({
           ))}
         </ul>
       )}
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
-        <Label htmlFor="task-comment">{t('tasks.commentLabel')}</Label>
-        <Textarea
-          id="task-comment"
-          value={draft}
-          aria-invalid={tooLong ? true : undefined}
-          aria-describedby="task-comment-hint"
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-              event.preventDefault();
-              submit();
-            }
+      {canWork ? (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
           }}
-        />
-        <p id="task-comment-hint" className="text-xs text-muted-foreground">
-          {tooLong ? t('tasks.commentTooLong') : t('tasks.commentHint')}
-        </p>
-        <div className="flex justify-end">
-          <Button type="submit" size="sm" disabled={add.isPending || draft.trim() === ''}>
-            {t('tasks.commentSend')}
-          </Button>
-        </div>
-      </form>
+        >
+          <Label htmlFor="task-comment">{t('tasks.commentLabel')}</Label>
+          <Textarea
+            id="task-comment"
+            value={draft}
+            aria-invalid={tooLong ? true : undefined}
+            aria-describedby="task-comment-hint"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <p id="task-comment-hint" className="text-xs text-muted-foreground">
+            {tooLong ? t('tasks.commentTooLong') : t('tasks.commentHint')}
+          </p>
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={add.isPending || draft.trim() === ''}>
+              {t('tasks.commentSend')}
+            </Button>
+          </div>
+        </form>
+      ) : null}
     </div>
   );
 }

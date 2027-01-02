@@ -21,6 +21,7 @@ import { useAddStaffMessage, useUploadTicketFiles } from '@/hooks/use-tickets';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKeyWith } from '@/lib/api/errors';
 import { checkFiles, describeRejections, filesFromClipboard } from '@/lib/attachments';
+import { useCan } from '@/lib/auth/auth-provider';
 import { type MessageKey, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_LIMITS } from '@/lib/tickets';
 import { cn } from '@/lib/utils';
@@ -70,7 +71,8 @@ const FRAME: Record<ComposerMode, string> = {
 /**
  * The box that writes on a ticket as staff. The mode is chosen first and stated in words under it; the button names what
  * will be written. Files chosen with the text hang on the message that is written. A file the server refuses after the
- * message is written is named in a message: the message itself stays.
+ * message is written is named in a message: the message itself stays. Somebody whose profile does not reply to clients writes drafts
+ * and notes (docs/permissions.md).
  */
 export function TicketComposer({
   ticketKey,
@@ -84,7 +86,9 @@ export function TicketComposer({
   const send = useAddStaffMessage();
   const upload = useUploadTicketFiles();
   const pending = usePendingFiles();
-  const [mode, setMode] = useState<ComposerMode>('reply');
+  const canReply = useCan()('tickets_reply');
+  const modes = canReply ? MODES : MODES.filter((item) => item !== 'reply');
+  const [mode, setMode] = useState<ComposerMode>(modes[0]);
   const [body, setBody] = useState('');
   const [tooLong, setTooLong] = useState(false);
   const [offering, setOffering] = useState(false);
@@ -198,7 +202,7 @@ export function TicketComposer({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {MODES.map((item) => (
+            {modes.map((item) => (
               <SelectItem key={item} value={item}>
                 {t(MODE_LABEL[item])}
               </SelectItem>
@@ -208,6 +212,9 @@ export function TicketComposer({
         <p id="composer-mode-hint" className="text-sm">
           {t(MODE_HINT[mode])}
         </p>
+        {canReply ? null : (
+          <p className="text-sm text-muted-foreground">{t('tickets.cannotReplyHint')}</p>
+        )}
       </div>
 
       <Label htmlFor="composer-body">{t('tickets.bodyLabel')}</Label>

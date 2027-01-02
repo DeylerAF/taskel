@@ -18,7 +18,7 @@ import { desktopReady } from '@/lib/desktop/state';
 import { useI18n } from '@/lib/i18n/i18n-provider';
 import { isDesktop } from '@/lib/platform';
 import { subscribeStorage } from '@/lib/storage';
-import type { ClientDto, LoginResponse, MeDto, UserDto } from '@/types/api';
+import type { ClientDto, LoginResponse, MeDto, Permission, UserDto } from '@/types/api';
 import { getStoredToken, storeToken } from './token';
 
 /**
@@ -32,6 +32,10 @@ interface AuthContextValue {
   status: AuthStatus;
   user: UserDto | null;
   client: ClientDto | null;
+  /** What the profile of a person of the team allows (docs/permissions.md). Empty for a client user. */
+  permissions: readonly Permission[];
+  /** False for a person of the team who sees only some clients or projects. */
+  scopeAll: boolean;
   /** Stores the session of a sign-in or an accepted invitation. The caller sends the person home. */
   signIn: (response: LoginResponse) => void;
   /** Ends the session on the server when it can be reached, and forgets it on this device. */
@@ -41,6 +45,8 @@ interface AuthContextValue {
   /** Asks the server for the account again after the server could not be reached. */
   retry: () => void;
 }
+
+const NO_PERMISSIONS: readonly Permission[] = [];
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -162,6 +168,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       user: status === 'authenticated' ? (account?.user ?? null) : null,
       client: status === 'authenticated' ? (account?.client ?? null) : null,
+      permissions:
+        status === 'authenticated' ? (account?.permissions ?? NO_PERMISSIONS) : NO_PERMISSIONS,
+      scopeAll: status === 'authenticated' && (account?.scope_all ?? false),
       signIn,
       signOut,
       replaceUser,
@@ -191,4 +200,13 @@ export function useCurrentUser(): UserDto {
     throw new Error('useCurrentUser must be used below a route guard');
   }
   return user;
+}
+
+/**
+ * Says whether the signed-in person holds a permission (docs/permissions.md). It only shapes the screen: the server checks
+ * every request again.
+ */
+export function useCan(): (permission: Permission) => boolean {
+  const { permissions } = useAuth();
+  return useCallback((permission: Permission) => permissions.includes(permission), [permissions]);
 }

@@ -17,6 +17,7 @@ import { useProject } from '@/hooks/use-projects';
 import { useTasks } from '@/hooks/use-tasks';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKey } from '@/lib/api/errors';
+import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { normalizeProjectKey } from '@/lib/work';
 
@@ -29,6 +30,7 @@ type ViewMode = 'board' | 'list';
 export function ProjectView({ projectKey }: { projectKey: string }) {
   const t = useT();
   const project = useProject(projectKey);
+  const can = useCan();
   const [mode, setMode] = useState<ViewMode>('board');
   const [creatingTask, setCreatingTask] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -61,14 +63,22 @@ export function ProjectView({ projectKey }: { projectKey: string }) {
         })}
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-              <Pencil aria-hidden="true" />
-              {t('projects.edit')}
-            </Button>
-            <Button size="sm" disabled={current.is_archived} onClick={() => setCreatingTask(true)}>
-              <Plus aria-hidden="true" />
-              {t('tasks.new')}
-            </Button>
+            {can('projects_manage') ? (
+              <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+                <Pencil aria-hidden="true" />
+                {t('projects.edit')}
+              </Button>
+            ) : null}
+            {can('tasks_work') ? (
+              <Button
+                size="sm"
+                disabled={current.is_archived}
+                onClick={() => setCreatingTask(true)}
+              >
+                <Plus aria-hidden="true" />
+                {t('tasks.new')}
+              </Button>
+            ) : null}
           </>
         }
       />
@@ -105,7 +115,7 @@ export function ProjectView({ projectKey }: { projectKey: string }) {
       </div>
 
       {mode === 'board' ? (
-        <BoardView projectKey={current.key} locked={current.is_archived} />
+        <BoardView projectKey={current.key} locked={current.is_archived || !can('tasks_work')} />
       ) : (
         <TaskListView projectKey={current.key} />
       )}

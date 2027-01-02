@@ -20,6 +20,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useLoadProject, useProjects } from '@/hooks/use-projects';
 import { errorMessageKey } from '@/lib/api/errors';
+import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { isOneOf } from '@/lib/validation';
 import type { RowActions } from '@/components/common/row-actions';
@@ -28,9 +29,10 @@ import type { ProjectDto } from '@/types/api';
 const ARCHIVE_FILTERS = ['all', 'active', 'archived'] as const;
 type ArchiveFilter = (typeof ARCHIVE_FILTERS)[number];
 
-/** `/projects/`: the projects of the company. Staff create and edit them (docs/milestones/M2-work-and-mcp.md, App). */
+/** `/projects/`: the projects of the company. Whoever manages projects creates and edits them (docs/permissions.md). */
 export function ProjectsPanel() {
   const t = useT();
+  const canManage = useCan()('projects_manage');
   const [search, setSearch] = useState('');
   const [archive, setArchive] = useState<ArchiveFilter>('all');
   const query = useDebouncedValue(search.trim(), 300);
@@ -51,9 +53,9 @@ export function ProjectsPanel() {
       toast.error(t(errorMessageKey(error)));
     });
   };
-  const actionsFor = (project: ProjectDto): RowActions => ({
-    onEdit: () => edit(project.key),
-  });
+  const actionsFor = canManage
+    ? (project: ProjectDto): RowActions => ({ onEdit: () => edit(project.key) })
+    : undefined;
 
   const items = projects.data?.items ?? [];
 
@@ -63,12 +65,17 @@ export function ProjectsPanel() {
         title={t('projects.title')}
         description={t('projects.description')}
         actions={
-          <Button onClick={() => setCreating(true)}>
-            <Plus aria-hidden="true" />
-            {t('projects.new')}
-          </Button>
+          canManage ? (
+            <Button onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
+              {t('projects.new')}
+            </Button>
+          ) : undefined
         }
       />
+      {canManage ? null : (
+        <p className="text-sm text-muted-foreground">{t('projects.readOnlyHint')}</p>
+      )}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="flex flex-col gap-2 sm:w-72">
