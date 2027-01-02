@@ -90,7 +90,7 @@ test('a ticket that cannot be shown leaves the title at Taskel', async ({ page }
   for (const id of ['TK-999999', 'hello']) {
     await page.goto(`/tickets/view/?id=${id}`);
     await expect(
-      page.getByRole('alert').filter({ hasText: 'No hay ningún ticket con ese número.' }),
+      page.getByRole('alert').filter({ hasText: 'No hay ningún ticket con esa clave.' }),
       id,
     ).toBeVisible();
     await expect(page, id).toHaveTitle(APP);
