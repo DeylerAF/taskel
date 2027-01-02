@@ -203,24 +203,31 @@ test('a person with a partial scope sees only that part, and the screen offers w
     await request.get('/api/v1/clients?limit=200', { headers: bearer(admin) })
   ).json()) as { items: { id: string; name: string }[] };
   const idOf = (name: string) => clients.items.find((client) => client.name === name)?.id ?? '';
+  // A client of its own: the portal's tests count the tickets of Acme.
+  const organisation = await request.post('/api/v1/clients', {
+    headers: bearer(admin),
+    data: { name: 'Initech' },
+  });
+  expect(organisation.status()).toBe(201);
+  const own = ((await organisation.json()) as { id: string }).id;
   const ticketOf = async (client: string, title: string) => {
     const answer = await request.post('/api/v1/tickets', {
       headers: bearer(admin),
-      data: { client_id: idOf(client), kind: 'bug', title, description: 'Se ve mal al entrar.' },
+      data: { client_id: client, kind: 'bug', title, description: 'Se ve mal al entrar.' },
     });
     expect(answer.status()).toBe(201);
     return ((await answer.json()) as { key: string }).key;
   };
-  const mine = await ticketOf('Acme', 'Perfil: el carrito de Acme');
-  const other = await ticketOf('Globex', 'Perfil: el carrito de Globex');
+  const mine = await ticketOf(own, 'Perfil: el carrito de Initech');
+  const other = await ticketOf(idOf('Globex'), 'Perfil: el carrito de Globex');
 
-  // The ready profile Desarrollador, for Acme alone.
+  // The ready profile Desarrollador, for that client alone.
   const profiles = (await (
     await request.get('/api/v1/profiles', { headers: bearer(admin) })
   ).json()) as { items: { id: string; builtin: string | null }[] };
   const profileOf = (builtin: string) =>
     profiles.items.find((profile) => profile.builtin === builtin)?.id ?? '';
-  const email = 'dev-acme@taskel.test';
+  const email = 'dev-initech@taskel.test';
   const created = await apiCreateUser(request, admin, {
     email,
     name: 'Dani Dev',
@@ -228,7 +235,7 @@ test('a person with a partial scope sees only that part, and the screen offers w
     role: 'member',
     client_id: null,
     profile_id: profileOf('developer'),
-    scope: { all: false, clients: [idOf('Acme')] },
+    scope: { all: false, clients: [own] },
   });
   await apiAcceptInvite(request, created.invite_url, seedPassword());
 
