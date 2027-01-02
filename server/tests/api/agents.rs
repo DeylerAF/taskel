@@ -539,3 +539,99 @@ async fn an_agent_hands_its_ticket_to_the_person_in_charge_of_the_project(pool: 
     let result = update(json!({ "assignee": "none" })).await;
     assert!(mcp::failed(&result), "{result}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_that_writes_drafts_publishes_nothing(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (id, token) = world.agent("all").await;
+    world.assign(&token, json!(id)).await;
+    let uri = format!("{AGENTS}/{id}");
+    let set = json!({ "replies": "draft" });
+    let reply = world.call("PATCH", &uri, &world.admin, Some(set)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["replies"], "draft");
+
+    let refused = world.reply(&token, Some(false)).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let draft = world.reply(&token, None).await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.text());
+    let draft = draft.json();
+    assert_eq!(draft["state"], "draft");
+    let send = format!(
+        "{}/{}/send",
+        world.messages(),
+        draft["id"].as_str().expect("an id")
+    );
+    let reply = world.call("POST", &send, &token, None).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let reply = world.call("POST", &send, &world.member, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_sees_only_its_scope(pool: PgPool) {
+    let world = World::new(pool).await;
+    let other = seed::client(&world.pool, "Globex", "globex").await;
+    let (id, token) = world.agent("all").await;
+    let listed = || async {
+        let uri = "/api/v1/tickets";
+        world.call("GET", uri, &token, None).await.json()["total"].clone()
+    };
+    assert_eq!(listed().await, 1);
+    let uri = format!("{AGENTS}/{id}");
+    for (scope, status, total) in [
+        (json!({ "all": false }), StatusCode::UNPROCESSABLE_ENTITY, 1),
+        (
+            json!({ "all": false, "clients": [other] }),
+            StatusCode::OK,
+            0,
+        ),
+        (
+            json!({ "all": false, "clients": [world.client_id] }),
+            StatusCode::OK,
+            1,
+        ),
+    ] {
+        let body = json!({ "scope": scope });
+        let reply = world.call("PATCH", &uri, &world.admin, Some(body)).await;
+        assert_eq!(reply.status, status, "{}", reply.text());
+        assert_eq!(listed().await, total);
+    }
+    let agents = world.call("GET", AGENTS, &world.admin, None).await.json();
+    assert_eq!(agents["items"][0]["scope"]["clients"][0]["name"], "Acme");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_somebody_who_may_authorize_releases_lets_an_agent_release_alone(pool: PgPool) {
+    let world = World::new(pool).await;
+    let (id, _) = world.agent("all").await;
+    sqlx::query(
+        "INSERT INTO profiles (id, name, permissions) SELECT $1, 'Integrator', array_append(permissions, 'integrations_manage') \
+         FROM profiles WHERE builtin = 'member'",
+    )
+    .bind(Uuid::from_u128(77))
+    .execute(&world.pool)
+    .await
+    .expect("a profile");
+    sqlx::query("UPDATE users SET profile_id = $2 WHERE id = $1")
+        .bind(world.member_id)
+        .bind(Uuid::from_u128(77))
+        .execute(&world.pool)
+        .await
+        .expect("the profile of the member");
+    let uri = format!("{AGENTS}/{id}");
+    for (token, releases, status) in [
+        (&world.member, "alone", StatusCode::UNPROCESSABLE_ENTITY),
+        (&world.member, "never", StatusCode::OK),
+        (&world.admin, "alone", StatusCode::OK),
+        (&world.member, "alone", StatusCode::OK),
+        (&world.member, "confirm", StatusCode::OK),
+    ] {
+        let body = json!({ "releases": releases });
+        let reply = world.call("PATCH", &uri, token, Some(body)).await;
+        assert_eq!(reply.status, status, "{releases}: {}", reply.text());
+    }
+    let body = json!({ "name": "Other", "autonomy": "all", "releases": "alone" });
+    let reply = world.call("POST", AGENTS, &world.member, Some(body)).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+}

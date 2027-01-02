@@ -90,6 +90,10 @@ pub fn api_router() -> Router<AppState> {
             "/v1/tickets/{key}/solutions/{id}/answer",
             post(tickets::answer_solution),
         )
+        .route(
+            "/v1/tickets/{key}/solutions/{id}/release",
+            post(tickets::authorize_release),
+        )
         .route("/v1/tickets/{key}/read", post(tickets::mark_read))
         .route("/v1/tickets/{key}/tasks", post(tickets::create_task))
         .route("/v1/attachments/{id}", get(attachments::download))

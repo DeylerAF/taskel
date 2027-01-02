@@ -237,6 +237,18 @@ pub async fn answer_solution(
     ))
 }
 
+/// `POST /tickets/{key}/solutions/{id}/release`: a person authorizes the release of an accepted version (docs/solutions.md).
+pub async fn authorize_release(
+    State(state): State<AppState>,
+    actor: Actor,
+    Path((key, id)): Path<(String, String)>,
+) -> Result<Json<TicketAnswer>, AppError> {
+    let id = resource_id(&id)?;
+    Ok(Json(
+        ticket_solutions::authorize_release(&state.db, &actor, &key, id, Utc::now()).await?,
+    ))
+}
+
 /// `POST /tickets/{key}/read`: marks the ticket read for the caller. Answers 204.
 pub async fn mark_read(
     State(state): State<AppState>,

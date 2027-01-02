@@ -13,7 +13,9 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::Permission,
         activity::{self, Changes, Entry},
+        agents::AgentReleases,
         common::{UserKind, UserRole},
         ticket_messages::{self, MessageState, MessageVisibility, NewMessage},
         tickets::{self, CurrentTicket, StatusStamps, TicketAnswer, TicketStatus, key_of},
@@ -40,6 +42,20 @@ pub enum SolutionVerdict {
     Rejected,
 }
 
+/// Whether the version that a client accepted may be released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SolutionRelease {
+    /// Now.
+    Authorized,
+    /// Once a person with `releases_authorize` authorizes it.
+    Waiting,
+    /// Never by the agent that offered it: a person releases it.
+    Never,
+}
+
 /// A solution, as staff and the client see it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -53,6 +69,21 @@ pub struct SolutionDto {
     pub verdict: Option<SolutionVerdict>,
     pub answered_by_name: Option<String>,
     pub answered_at: Option<DateTime<Utc>>,
+    /// Empty until the client accepts it, and always for a client user: how the team releases is its own business.
+    pub release: Option<SolutionRelease>,
+    /// Who authorized the release of a version that waited for it.
+    pub authorized_by_name: Option<String>,
+}
+
+impl SolutionDto {
+    /// The solution as a client user reads it.
+    pub fn for_client(self) -> Self {
+        Self {
+            release: None,
+            authorized_by_name: None,
+            ..self
+        }
+    }
 }
 
 /// The part of `POST /tickets/{key}/messages` that makes a public reply a solution. Unknown fields are refused.
@@ -80,10 +111,12 @@ pub struct AnswerSolution {
 /// The columns of a [`SolutionDto`] as one JSON value, and null for a message that offers none. It needs the joins of [`JOINS`].
 pub const SOLUTION_JSON: &str = "CASE WHEN so.message_id IS NULL THEN NULL ELSE jsonb_build_object(\
      'message_id', so.message_id, 'version', so.version, 'test_url', so.test_url, 'verdict', so.verdict, \
-     'answered_by_name', sa.name, 'answered_at', so.answered_at) END";
+     'answered_by_name', sa.name, 'answered_at', so.answered_at, 'release', so.release, \
+     'authorized_by_name', sr.name) END";
 
-/// The solution of the message `m`, and the person who answered it.
-pub const JOINS: &str = "LEFT JOIN ticket_solutions so ON so.message_id = m.id LEFT JOIN users sa ON sa.id = so.answered_by";
+/// The solution of the message `m`, the person who answered it and the one who authorized its release.
+pub const JOINS: &str = "LEFT JOIN ticket_solutions so ON so.message_id = m.id LEFT JOIN users sa ON sa.id = so.answered_by \
+     LEFT JOIN users sr ON sr.id = so.authorized_by";
 
 impl NewSolution {
     /// The solution with its texts checked and trimmed.
@@ -272,6 +305,80 @@ async fn record(
     .await
 }
 
+/// What becomes of the version that message `message_id` offers, once its client accepts it. The setting of the agent that wrote it
+/// decides, as it is now; an agent that was turned off releases nothing alone. What a person offered is authorized when that person
+/// may authorize releases, and waits for somebody who may otherwise.
+async fn release_of(
+    conn: &mut PgConnection,
+    message_id: Uuid,
+) -> Result<SolutionRelease, AppError> {
+    let (agent, active, allowed): (Option<AgentReleases>, bool, bool) = sqlx::query_as(
+        "SELECT a.agent_releases, COALESCE(a.is_active, false), COALESCE(staff_may(m.sent_by, $2), false) \
+         FROM ticket_messages m LEFT JOIN users a ON a.id = m.author_id WHERE m.id = $1",
+    )
+    .bind(message_id)
+    .bind(Permission::ReleasesAuthorize.as_str())
+    .fetch_one(conn)
+    .await?;
+    Ok(match agent {
+        Some(AgentReleases::Never) => SolutionRelease::Never,
+        Some(AgentReleases::Alone) if active => SolutionRelease::Authorized,
+        None if allowed => SolutionRelease::Authorized,
+        _ => SolutionRelease::Waiting,
+    })
+}
+
+/// A person authorizes the release of the version that message `message_id` offers
+/// (`POST /tickets/{key}/solutions/{message_id}/release`), from a session and with `releases_authorize`. It is the current solution,
+/// accepted and waiting for this; anything else is `conflict`.
+pub async fn authorize_release(
+    db: &PgPool,
+    actor: &Actor,
+    raw_key: &str,
+    message_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<TicketAnswer, AppError> {
+    actor.require_in_session(Permission::ReleasesAuthorize)?;
+    let mut tx = db.begin().await?;
+    let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
+    let solution = current(&mut tx, ticket.id)
+        .await?
+        .filter(|solution| {
+            solution.message_id == message_id && solution.release == Some(SolutionRelease::Waiting)
+        })
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "This version does not wait for an authorization. Open the ticket again to see the current one."
+                    .to_owned(),
+            )
+        })?;
+    sqlx::query(
+        "UPDATE ticket_solutions SET release = $2, authorized_by = $3, authorized_at = $4 WHERE message_id = $1",
+    )
+    .bind(message_id)
+    .bind(SolutionRelease::Authorized)
+    .bind(actor.user_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    let data = json!({
+        "key": key_of(ticket.number), "message_id": message_id, "version": solution.version,
+        "release": SolutionRelease::Authorized,
+    });
+    record(
+        &mut tx,
+        actor,
+        ticket.id,
+        "ticket.release_authorized",
+        data,
+        now,
+    )
+    .await?;
+    let answer = tickets::view(&mut tx, actor, ticket.id).await?;
+    tx.commit().await?;
+    Ok(answer)
+}
+
 /// The client's answer to a solution (`POST /tickets/{key}/solutions/{message_id}/answer`).
 ///
 /// Only whoever reported the ticket and an administrator of its client may answer (`forbidden`). The solution must be the current
@@ -324,13 +431,18 @@ pub async fn answer(
             )
         })?;
 
+    let release = match input.verdict {
+        SolutionVerdict::Accepted => Some(release_of(&mut tx, message_id).await?),
+        SolutionVerdict::Rejected => None,
+    };
     sqlx::query(
-        "UPDATE ticket_solutions SET verdict = $2, answered_by = $3, answered_at = $4 WHERE message_id = $1",
+        "UPDATE ticket_solutions SET verdict = $2, answered_by = $3, answered_at = $4, release = $5 WHERE message_id = $1",
     )
     .bind(message_id)
     .bind(input.verdict)
     .bind(actor.user_id)
     .bind(now)
+    .bind(release)
     .execute(&mut *tx)
     .await?;
     move_ticket(&mut tx, actor, &ticket, TicketStatus::InProgress, now).await?;
@@ -357,7 +469,10 @@ pub async fn answer(
         SolutionVerdict::Accepted => "ticket.solution_accepted",
         SolutionVerdict::Rejected => "ticket.solution_rejected",
     };
-    let data = json!({ "key": key_of(ticket.number), "message_id": message_id, "version": solution.version });
+    let mut data = json!({ "key": key_of(ticket.number), "message_id": message_id, "version": solution.version });
+    if let Some(release) = release {
+        data["release"] = json!(release);
+    }
     record(&mut tx, actor, ticket.id, action, data, now).await?;
     let answer = tickets::view(&mut tx, actor, ticket.id).await?;
     tx.commit().await?;

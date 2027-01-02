@@ -287,7 +287,8 @@ async fn a_ticket_reports_its_changes_signed_and_without_any_text(pool: PgPool) 
                 "ticket.status_changed",
                 "ticket.assigned",
                 "ticket.solution_accepted",
-                "ticket.solution_rejected"
+                "ticket.solution_rejected",
+                "ticket.release_authorized"
             ]),
         ))
         .await;
@@ -398,10 +399,11 @@ async fn a_ticket_reports_its_changes_signed_and_without_any_text(pool: PgPool) 
             .iter()
             .find(|payload| payload["type"] == event)
             .expect("the client's answer");
-        assert_eq!(
-            said["change"],
-            json!({ "message_id": message, "version": "8ab4908" })
-        );
+        let mut change = json!({ "message_id": message, "version": "8ab4908" });
+        if event == "ticket.solution_accepted" {
+            change["release"] = json!("authorized");
+        }
+        assert_eq!(said["change"], change);
         assert_eq!(said["actor"]["kind"], "client");
         assert!(!json!(payloads).to_string().contains("Private"));
     }
@@ -621,4 +623,26 @@ async fn a_change_that_is_refused_reports_nothing_and_a_removed_webhook_takes_it
         .expect("a count");
     assert_eq!(left, 0);
     assert_eq!(world.send().await, 0);
+}
+
+#[sqlx::test]
+async fn a_webhook_reports_only_what_its_account_sees(pool: PgPool) {
+    let world = World::new(pool.clone()).await;
+    let other = seed::client(&pool, "Globex", "globex").await;
+    let agent = json!({
+        "name": "Globex agent", "autonomy": "delegated", "scope": { "all": false, "clients": [other] },
+    });
+    let agent = world
+        .call("POST", "/api/v1/admin/agents", &world.admin, Some(agent))
+        .await;
+    let mut limited = world.body("Globex", json!(["ticket.created"]));
+    limited["account_id"] = agent["agent"]["id"].clone();
+    world.hook(limited).await;
+
+    tickets::create(&world.app, &world.client, tickets::bug("Of Acme")).await;
+    assert_eq!(world.send().await, 0, "Acme is outside the scope");
+    let user = seed::client_user(&pool, other, "gil@globex.test", UserRole::ClientUser).await;
+    let user = seed::session_for(&pool, user).await;
+    tickets::create(&world.app, &user, tickets::bug("Of Globex")).await;
+    assert_eq!(world.send().await, 1);
 }

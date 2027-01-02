@@ -2,8 +2,10 @@
 //! that has no password and never signs in: it acts only with the personal token an administrator gives it, so every call it
 //! makes is AI-facing and keeps the AI consent of the clients. Only an administrator with a session may read or change an agent.
 //!
-//! Two rules make an agent different from a person (enforced in `tickets` and `ticket_messages`):
-//! - it publishes to a client, at once, only on a ticket it holds; any other token writes a public reply only as a draft;
+//! These rules make an agent different from a person (enforced in `tickets`, `ticket_messages` and `ticket_solutions`):
+//! - it publishes to a client, at once, only on a ticket it holds and with [`AgentReplies::Direct`]; otherwise its public reply is a
+//!   draft;
+//! - the version it offered and the client accepted is released as [`AgentReleases`] says;
 //! - it takes a ticket for itself only when nobody holds it and its autonomy is [`AgentAutonomy::All`]. With
 //!   [`AgentAutonomy::Delegated`] it works the tickets a person assigns to it. It never takes a ticket from someone else.
 
@@ -17,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
-        access::{MEMBER_PROFILE, Permission},
+        access::{self, MEMBER_PROFILE, Permission, Scope, ScopeDto, ScopeInput},
         activity::{self, Entry},
         api_tokens::{self, ApiTokenDto, Asker, CreateToken},
         auth,
@@ -40,6 +42,32 @@ pub enum AgentAutonomy {
     Delegated,
 }
 
+/// How an agent replies to the client of a ticket it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentReplies {
+    /// At once.
+    Direct,
+    /// With a draft that a person sends.
+    Draft,
+}
+
+/// Who releases the version that an agent offered and its client accepted (docs/solutions.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentReleases {
+    /// The agent: the client's yes is enough.
+    Alone,
+    /// The agent, once a person with `releases_authorize` authorizes that version.
+    Confirm,
+    /// A person, outside the agent.
+    Never,
+}
+
 /// The name of an agent's token, as the token list and the activity log show it.
 const TOKEN_NAME: &str = "agent";
 
@@ -53,6 +81,9 @@ pub struct AgentDto {
     pub id: Uuid,
     pub name: String,
     pub autonomy: AgentAutonomy,
+    pub replies: AgentReplies,
+    pub releases: AgentReleases,
+    pub scope: ScopeDto,
     pub is_active: bool,
     /// The token that works now, if any.
     pub token: Option<ApiTokenDto>,
@@ -74,6 +105,15 @@ pub struct AgentList {
 pub struct CreateAgent {
     pub name: String,
     pub autonomy: AgentAutonomy,
+    /// `direct` when absent.
+    #[ts(optional = nullable)]
+    pub replies: Option<AgentReplies>,
+    /// `confirm` when absent.
+    #[ts(optional = nullable)]
+    pub releases: Option<AgentReleases>,
+    /// Everything when absent.
+    #[ts(optional = nullable)]
+    pub scope: Option<ScopeInput>,
     /// Days the token works: 1 to 365, 90 when absent.
     #[ts(optional = nullable)]
     pub expires_in_days: Option<i64>,
@@ -88,6 +128,12 @@ pub struct UpdateAgent {
     pub name: Option<String>,
     #[ts(optional = nullable)]
     pub autonomy: Option<AgentAutonomy>,
+    #[ts(optional = nullable)]
+    pub replies: Option<AgentReplies>,
+    #[ts(optional = nullable)]
+    pub releases: Option<AgentReleases>,
+    #[ts(optional = nullable)]
+    pub scope: Option<ScopeInput>,
     #[ts(optional = nullable)]
     pub is_active: Option<bool>,
 }
@@ -114,6 +160,8 @@ struct AgentRow {
     id: Uuid,
     name: String,
     agent_autonomy: AgentAutonomy,
+    agent_replies: AgentReplies,
+    agent_releases: AgentReleases,
     is_active: bool,
     created_at: DateTime<Utc>,
     token_id: Option<Uuid>,
@@ -125,7 +173,7 @@ struct AgentRow {
 }
 
 impl AgentRow {
-    fn into_dto(self) -> AgentDto {
+    fn into_dto(self, scope: ScopeDto) -> AgentDto {
         let token = match (
             self.token_id,
             self.token_name,
@@ -146,6 +194,9 @@ impl AgentRow {
             id: self.id,
             name: self.name,
             autonomy: self.agent_autonomy,
+            replies: self.agent_replies,
+            releases: self.agent_releases,
+            scope,
             is_active: self.is_active,
             token,
             created_at: self.created_at,
@@ -154,7 +205,8 @@ impl AgentRow {
 }
 
 /// An agent with its newest live token. `$1` is now: a token past its end is not live.
-const AGENT_SELECT: &str = "SELECT u.id, u.name, u.agent_autonomy, u.is_active, u.created_at, \
+const AGENT_SELECT: &str = "SELECT u.id, u.name, u.agent_autonomy, u.agent_replies, u.agent_releases, u.is_active, \
+        u.created_at, \
         t.id AS token_id, t.name AS token_name, t.token_hint, t.last_used_at AS token_last_used_at, \
         t.expires_at AS token_expires_at, t.created_at AS token_created_at \
      FROM users u \
@@ -176,9 +228,33 @@ pub async fn autonomy_of(
     Ok(autonomy.flatten())
 }
 
-/// True when `user_id` is an agent.
-pub async fn is_agent(conn: &mut PgConnection, user_id: Uuid) -> Result<bool, AppError> {
-    Ok(autonomy_of(conn, user_id).await?.is_some())
+/// True when `user_id` is an agent that replies to clients at once.
+pub async fn replies_directly(conn: &mut PgConnection, user_id: Uuid) -> Result<bool, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND agent_replies = $2)",
+    )
+    .bind(user_id)
+    .bind(AgentReplies::Direct)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// The agents of `rows` with the scope of each.
+async fn with_scopes(
+    conn: &mut PgConnection,
+    rows: Vec<AgentRow>,
+) -> Result<Vec<AgentDto>, AppError> {
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let mut access = access::access_of(conn, &ids).await?;
+    rows.into_iter()
+        .map(|row| {
+            let scope = access
+                .remove(&row.id)
+                .ok_or_else(|| AppError::Internal("an agent has no profile".to_owned()))?
+                .scope;
+            Ok(row.into_dto(scope))
+        })
+        .collect()
 }
 
 async fn find(
@@ -190,18 +266,25 @@ async fn find(
         sqlx::query_as::<_, AgentRow>(sqlx::AssertSqlSafe(format!("{AGENT_SELECT} AND u.id = $2")))
             .bind(now)
             .bind(id)
-            .fetch_optional(conn)
+            .fetch_optional(&mut *conn)
             .await?;
-    Ok(row.map(AgentRow::into_dto))
+    Ok(with_scopes(conn, row.into_iter().collect()).await?.pop())
+}
+
+/// The settings of an agent that an administrator changes.
+#[derive(sqlx::FromRow)]
+struct Settings {
+    name: String,
+    agent_autonomy: AgentAutonomy,
+    agent_replies: AgentReplies,
+    agent_releases: AgentReleases,
+    is_active: bool,
 }
 
 /// Locks an agent's row for the rest of the transaction. Anything that is not an agent is `not_found`.
-async fn lock(
-    conn: &mut PgConnection,
-    id: Uuid,
-) -> Result<(String, AgentAutonomy, bool), AppError> {
-    let row: Option<(String, AgentAutonomy, bool)> = sqlx::query_as(
-        "SELECT name, agent_autonomy, is_active FROM users WHERE id = $1 AND agent_autonomy IS NOT NULL \
+async fn lock(conn: &mut PgConnection, id: Uuid) -> Result<Settings, AppError> {
+    let row: Option<Settings> = sqlx::query_as(
+        "SELECT name, agent_autonomy, agent_replies, agent_releases, is_active FROM users WHERE id = $1 AND agent_autonomy IS NOT NULL \
          FOR NO KEY UPDATE",
     )
     .bind(id)
@@ -232,6 +315,12 @@ async fn record(
         now,
     )
     .await
+}
+
+/// The scope of an agent, with the names, as its activity rows keep it.
+async fn scope_dto(conn: &mut PgConnection, id: Uuid) -> Result<Option<ScopeDto>, AppError> {
+    let mut access = access::access_of(conn, &[id]).await?;
+    Ok(access.remove(&id).map(|access| access.scope))
 }
 
 /// Revokes the live tokens of an agent. True when one was live.
@@ -286,9 +375,10 @@ pub async fn list(
     now: DateTime<Utc>,
 ) -> Result<AgentList, AppError> {
     actor.require_in_session(Permission::IntegrationsManage)?;
+    let mut conn = db.acquire().await?;
     let total: i64 =
         sqlx::query_scalar("SELECT count(*) FROM users WHERE agent_autonomy IS NOT NULL")
-            .fetch_one(db)
+            .fetch_one(&mut *conn)
             .await?;
     let rows = sqlx::query_as::<_, AgentRow>(sqlx::AssertSqlSafe(format!(
         "{AGENT_SELECT} ORDER BY u.name, u.id LIMIT $2 OFFSET $3"
@@ -296,10 +386,10 @@ pub async fn list(
     .bind(now)
     .bind(page.limit)
     .bind(page.offset)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(AgentList {
-        items: rows.into_iter().map(AgentRow::into_dto).collect(),
+        items: with_scopes(&mut conn, rows).await?,
         total,
     })
 }
@@ -309,6 +399,17 @@ pub async fn list(
 fn ensure_manages(actor: &Actor) -> Result<(), AppError> {
     actor.require_in_session(Permission::IntegrationsManage)?;
     actor.require_all(&Permission::MEMBER)
+}
+
+/// An agent releases alone only when somebody who may authorize a release says so.
+fn ensure_may_release(actor: &Actor, releases: AgentReleases) -> Result<(), AppError> {
+    if releases == AgentReleases::Alone && !actor.can(Permission::ReleasesAuthorize) {
+        return Err(AppError::field(
+            "releases",
+            "Only somebody who may authorize releases lets an agent release alone.",
+        ));
+    }
+    Ok(())
 }
 
 /// Creates an agent and its first token, which is answered this once.
@@ -321,12 +422,19 @@ pub async fn create(
     ensure_manages(actor)?;
     let name = validation::name(&input.name)?;
     validation::token_days(input.expires_in_days)?;
+    let replies = input.replies.unwrap_or(AgentReplies::Direct);
+    let releases = input.releases.unwrap_or(AgentReleases::Confirm);
+    ensure_may_release(actor, releases)?;
     let id = Uuid::now_v7();
     let mut tx = db.begin().await?;
+    let scope = match &input.scope {
+        Some(scope) => access::checked_scope(&mut tx, scope).await?,
+        None => Scope::whole(),
+    };
     sqlx::query(
         "INSERT INTO users (id, email, name, password_hash, kind, role, client_id, timezone, agent_autonomy, \
-                            created_at, updated_at, profile_id) \
-         VALUES ($1, $2, $3, NULL, $4, $5, NULL, $6, $7, $8, $8, $9)",
+                            created_at, updated_at, profile_id, agent_replies, agent_releases) \
+         VALUES ($1, $2, $3, NULL, $4, $5, NULL, $6, $7, $8, $8, $9, $10, $11)",
     )
     .bind(id)
     .bind(format!("agent-{id}@{ADDRESS_DOMAIN}"))
@@ -337,14 +445,20 @@ pub async fn create(
     .bind(input.autonomy)
     .bind(now)
     .bind(MEMBER_PROFILE)
+    .bind(replies)
+    .bind(releases)
     .execute(&mut *tx)
     .await?;
+    access::write(&mut tx, id, MEMBER_PROFILE, &scope, now).await?;
+    let scope = scope_dto(&mut tx, id).await?;
     record(
         &mut tx,
         actor,
         id,
         "agent.created",
-        json!({ "name": name, "autonomy": input.autonomy }),
+        json!({
+            "name": name, "autonomy": input.autonomy, "replies": replies, "releases": releases, "scope": scope,
+        }),
         now,
     )
     .await?;
@@ -368,42 +482,66 @@ pub async fn update(
     ensure_manages(actor)?;
     let name = input.name.as_deref().map(validation::name).transpose()?;
     let mut tx = db.begin().await?;
-    let (current_name, current_autonomy, current_active) = lock(&mut tx, id).await?;
-    let next_name = name.unwrap_or_else(|| current_name.clone());
-    let next_autonomy = input.autonomy.unwrap_or(current_autonomy);
-    let next_active = input.is_active.unwrap_or(current_active);
+    let current = lock(&mut tx, id).await?;
+    let next = Settings {
+        name: name.unwrap_or_else(|| current.name.clone()),
+        agent_autonomy: input.autonomy.unwrap_or(current.agent_autonomy),
+        agent_replies: input.replies.unwrap_or(current.agent_replies),
+        agent_releases: input.releases.unwrap_or(current.agent_releases),
+        is_active: input.is_active.unwrap_or(current.is_active),
+    };
+    if next.agent_releases != current.agent_releases {
+        ensure_may_release(actor, next.agent_releases)?;
+    }
 
     let mut changes = serde_json::Map::new();
-    if next_name != current_name {
-        changes.insert(
-            "name".to_owned(),
-            json!({ "from": current_name, "to": next_name }),
-        );
+    for (field, from, to) in [
+        ("name", json!(current.name), json!(next.name)),
+        (
+            "autonomy",
+            json!(current.agent_autonomy),
+            json!(next.agent_autonomy),
+        ),
+        (
+            "replies",
+            json!(current.agent_replies),
+            json!(next.agent_replies),
+        ),
+        (
+            "releases",
+            json!(current.agent_releases),
+            json!(next.agent_releases),
+        ),
+        ("is_active", json!(current.is_active), json!(next.is_active)),
+    ] {
+        if from != to {
+            changes.insert(field.to_owned(), json!({ "from": from, "to": to }));
+        }
     }
-    if next_autonomy != current_autonomy {
-        changes.insert(
-            "autonomy".to_owned(),
-            json!({ "from": current_autonomy, "to": next_autonomy }),
-        );
-    }
-    if next_active != current_active {
-        changes.insert(
-            "is_active".to_owned(),
-            json!({ "from": current_active, "to": next_active }),
-        );
+    if let Some(wanted) = &input.scope {
+        let wanted = access::checked_scope(&mut tx, wanted).await?;
+        if wanted != access::scope_of(&mut tx, id).await? {
+            let from = scope_dto(&mut tx, id).await?;
+            access::write(&mut tx, id, MEMBER_PROFILE, &wanted, now).await?;
+            let to = scope_dto(&mut tx, id).await?;
+            changes.insert("scope".to_owned(), json!({ "from": from, "to": to }));
+        }
     }
     if !changes.is_empty() {
         sqlx::query(
-            "UPDATE users SET name = $2, agent_autonomy = $3, is_active = $4, updated_at = $5 WHERE id = $1",
+            "UPDATE users SET name = $2, agent_autonomy = $3, is_active = $4, updated_at = $5, agent_replies = $6, \
+             agent_releases = $7 WHERE id = $1",
         )
         .bind(id)
-        .bind(&next_name)
-        .bind(next_autonomy)
-        .bind(next_active)
+        .bind(&next.name)
+        .bind(next.agent_autonomy)
+        .bind(next.is_active)
         .bind(now)
+        .bind(next.agent_replies)
+        .bind(next.agent_releases)
         .execute(&mut *tx)
         .await?;
-        if current_active && !next_active {
+        if current.is_active && !next.is_active {
             auth::revoke_user_credentials(&mut tx, id, now).await?;
         }
         record(
@@ -434,8 +572,7 @@ pub async fn new_token(
     ensure_manages(actor)?;
     validation::token_days(input.expires_in_days)?;
     let mut tx = db.begin().await?;
-    let (_, _, active) = lock(&mut tx, id).await?;
-    if !active {
+    if !lock(&mut tx, id).await?.is_active {
         return Err(AppError::Conflict(
             "This agent is off. Turn it on before you give it a token.".to_owned(),
         ));

@@ -5,6 +5,7 @@ import {
   addStaffMessage,
   addTicketMessage,
   answerSolution,
+  authorizeRelease,
   createStaffTicket,
   createTicket,
   createTicketTask,
@@ -156,6 +157,15 @@ export function useAnswerSolution() {
   return useMutation({
     mutationFn: ({ key, id, body }: { key: string; id: string; body: AnswerSolution }) =>
       answerSolution(key, id, body),
+    onSettled: () => invalidate(),
+  });
+}
+
+/** A person authorizes the release of an accepted version. A refusal asks the ticket again too: it may have a newer one. */
+export function useAuthorizeRelease() {
+  const invalidate = useInvalidateTicketData();
+  return useMutation({
+    mutationFn: ({ key, id }: { key: string; id: string }) => authorizeRelease(key, id),
     onSettled: () => invalidate(),
   });
 }

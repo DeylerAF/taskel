@@ -28,7 +28,11 @@ import { AGENTS_KEY, useAgents, useRevokeAgentToken, useUpdateAgent } from '@/ho
 import { useQueryClient } from '@tanstack/react-query';
 import { newAgentToken } from '@/lib/api/agents';
 import { errorMessageKey } from '@/lib/api/errors';
-import { AGENT_AUTONOMY_LABEL_KEYS } from '@/lib/agents';
+import {
+  AGENT_AUTONOMY_LABEL_KEYS,
+  AGENT_RELEASES_LABEL_KEYS,
+  AGENT_REPLIES_LABEL_KEYS,
+} from '@/lib/agents';
 import { useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
@@ -183,7 +187,20 @@ function AgentSummary({ agent }: { agent: AgentDto }) {
         <Badge variant={agent.is_active ? 'secondary' : 'outline'}>
           {agent.is_active ? t('common.active') : t('common.inactive')}
         </Badge>
-        <Badge variant="outline">{t(AGENT_AUTONOMY_LABEL_KEYS[agent.autonomy])}</Badge>
+      </span>
+      <span>
+        {[
+          t(AGENT_AUTONOMY_LABEL_KEYS[agent.autonomy]),
+          t(AGENT_REPLIES_LABEL_KEYS[agent.replies]),
+          t(AGENT_RELEASES_LABEL_KEYS[agent.releases]),
+          ...(agent.scope.all
+            ? []
+            : [
+                [...agent.scope.clients, ...agent.scope.projects]
+                  .map((item) => item.name)
+                  .join(', '),
+              ]),
+        ].join(' · ')}
       </span>
       <span className="text-muted-foreground">
         {agent.token

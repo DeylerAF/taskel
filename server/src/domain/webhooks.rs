@@ -87,6 +87,9 @@ pub enum WebhookEvent {
     /// The client says that the version it tried is still wrong.
     #[serde(rename = "ticket.solution_rejected")]
     TicketSolutionRejected,
+    /// A person authorized the release of an accepted version that waited for it.
+    #[serde(rename = "ticket.release_authorized")]
+    TicketReleaseAuthorized,
     #[serde(rename = "task.created")]
     TaskCreated,
     #[serde(rename = "task.updated")]
@@ -97,13 +100,14 @@ pub enum WebhookEvent {
 
 impl WebhookEvent {
     /// Every event, in the order the API answers them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::TicketCreated,
         Self::TicketCommented,
         Self::TicketStatusChanged,
         Self::TicketAssigned,
         Self::TicketSolutionAccepted,
         Self::TicketSolutionRejected,
+        Self::TicketReleaseAuthorized,
         Self::TaskCreated,
         Self::TaskUpdated,
         Self::TaskCommented,
@@ -117,6 +121,7 @@ impl WebhookEvent {
             Self::TicketAssigned => "ticket.assigned",
             Self::TicketSolutionAccepted => "ticket.solution_accepted",
             Self::TicketSolutionRejected => "ticket.solution_rejected",
+            Self::TicketReleaseAuthorized => "ticket.release_authorized",
             Self::TaskCreated => "task.created",
             Self::TaskUpdated => "task.updated",
             Self::TaskCommented => "task.commented",
@@ -684,10 +689,14 @@ fn events_of(action: &str, data: &Value) -> Vec<(WebhookEvent, Map<String, Value
     };
     // The version is a commit or a release, never a sentence (`ticket_solutions`), so it may go in a payload.
     let answered = || {
-        vec![
+        let mut entries = vec![
             ("message_id", data["message_id"].clone()),
             ("version", data["version"].clone()),
-        ]
+        ];
+        if let Some(release) = data.get("release") {
+            entries.push(("release", release.clone()));
+        }
+        entries
     };
     let mut found = Vec::new();
     let mut push = |event, entries: Vec<(&str, Value)>| {
@@ -720,6 +729,7 @@ fn events_of(action: &str, data: &Value) -> Vec<(WebhookEvent, Map<String, Value
         }
         "ticket.solution_accepted" => push(WebhookEvent::TicketSolutionAccepted, answered()),
         "ticket.solution_rejected" => push(WebhookEvent::TicketSolutionRejected, answered()),
+        "ticket.release_authorized" => push(WebhookEvent::TicketReleaseAuthorized, answered()),
         "task.created" => push(WebhookEvent::TaskCreated, vec![]),
         "task.updated" => {
             let fields: Vec<&String> = changes
@@ -748,12 +758,14 @@ fn events_of(action: &str, data: &Value) -> Vec<(WebhookEvent, Map<String, Value
 struct Subject {
     key: String,
     project: Option<String>,
+    client_id: Option<Uuid>,
+    project_id: Option<Uuid>,
     ai_consent: bool,
 }
 
 /// Writes one delivery for each webhook that wants the change of `entry`. `activity::record` calls it for every row, so no change
 /// can be logged and not reported. A webhook for an AI gets nothing of a ticket whose client has no AI consent, and no webhook gets
-/// what its own account did.
+/// what its own account did, nor what is outside the scope of that account (docs/permissions.md).
 pub async fn queue(
     conn: &mut PgConnection,
     entry: &Entry<'_>,
@@ -782,14 +794,15 @@ pub async fn queue(
     let (subject_name, sql) = if entry.entity_type == "ticket" {
         (
             "ticket",
-            "SELECT 'TK-' || t.number AS key, p.key AS project, c.ai_enabled AS ai_consent \
+            "SELECT 'TK-' || t.number AS key, p.key AS project, t.client_id, t.project_id, \
+                    c.ai_enabled AS ai_consent \
              FROM tickets t JOIN clients c ON c.id = t.client_id LEFT JOIN projects p ON p.id = t.project_id \
              WHERE t.id = $1",
         )
     } else {
         (
             "task",
-            "SELECT p.key || '-' || k.number AS key, p.key AS project, true AS ai_consent \
+            "SELECT p.key || '-' || k.number AS key, p.key AS project, p.client_id, k.project_id, true AS ai_consent \
              FROM tasks k JOIN projects p ON p.id = k.project_id WHERE k.id = $1",
         )
     };
@@ -800,6 +813,14 @@ pub async fn queue(
     else {
         return Ok(());
     };
+    let inside: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM webhooks WHERE id = ANY($1) AND (account_id IS NULL OR staff_sees(account_id, $2, $3))",
+    )
+    .bind(hooks.iter().map(|(id, ..)| *id).collect::<Vec<_>>())
+    .bind(subject.client_id)
+    .bind(subject.project_id)
+    .fetch_all(&mut *conn)
+    .await?;
     let actor_kind: Option<UserKind> = match entry.actor_id {
         Some(actor) => {
             sqlx::query_scalar("SELECT kind FROM users WHERE id = $1")
@@ -819,7 +840,9 @@ pub async fn queue(
         });
         payload[subject_name] = json!({ "key": subject.key, "project": subject.project });
         for (hook, wanted, for_ai) in &hooks {
-            if !wanted.iter().any(|name| name == event.as_str()) || (*for_ai && !subject.ai_consent)
+            if !wanted.iter().any(|name| name == event.as_str())
+                || (*for_ai && !subject.ai_consent)
+                || !inside.contains(hook)
             {
                 continue;
             }

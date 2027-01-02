@@ -99,6 +99,7 @@ export const ACTIVITY_ACTION_LABEL_KEYS: Partial<Record<string, MessageKey>> = {
   'ticket.task_created': 'activity.action.ticket.taskCreated',
   'ticket.solution_accepted': 'activity.action.ticket.solutionAccepted',
   'ticket.solution_rejected': 'activity.action.ticket.solutionRejected',
+  'ticket.release_authorized': 'activity.action.ticket.releaseAuthorized',
   'model_connection.created': 'activity.action.modelConnection.created',
   'model_connection.updated': 'activity.action.modelConnection.updated',
   'model_connection.removed': 'activity.action.modelConnection.removed',

@@ -234,16 +234,19 @@ Ports: server 8787, web dev server 3000, PostgreSQL published on `127.0.0.1:5432
 - **Permissions** (`docs/permissions.md`, migration 0019): every service asks `Actor::require` for a permission of the caller's profile,
   and puts `access::sees` (or `sees_client`) in every query that reads clients, projects, tasks, tickets, files, time or history.
   A new query of theirs does the same, and a new kind of activity row is added to `activity::seen_rows`.
-- **Agents** (`docs/agents.md`, migration 0016): `users.agent_autonomy` (`all` or `delegated`) marks a member with no password that
+- **Agents** (`docs/agents.md`, migrations 0016 and 0020): `users.agent_autonomy` (`all` or `delegated`) marks a member with no password that
   acts only by its personal token. `/api/v1/admin/agents` is for `integrations_manage` with a session; the token is answered once. With a
   token, only the agent that holds a ticket publishes to its client or sends a draft (`ticket_messages::may_publish`); any other token
   writes a public reply as a draft. An agent takes a ticket only when nobody holds it and its autonomy is `all`, and changes the
-  assignee only of a ticket it holds (`tickets::agent_may_assign`). `UserDto.agent` and a message's `author_is_agent` name it. The
+  assignee only of a ticket it holds (`tickets::agent_may_assign`). `users.agent_replies`
+  (`direct` or `draft`) and `users.agent_releases` (`alone`, `confirm` or `never`) say whether it replies and releases without a
+  person. `UserDto.agent` and a message's `author_is_agent` name it. The
   `agent.*` activity rows are read like those of the settings below.
-- **Solutions** (`docs/solutions.md`, migration 0017): `ticket_solutions` holds the version that a public reply asks the client to try,
+- **Solutions** (`docs/solutions.md`, migrations 0017 and 0020): `ticket_solutions` holds the version that a public reply asks the client to try,
   and the answer. Only the reporter and an administrator of the client answer (`ticket_solutions::may_answer`), only the newest version
   sent, and only by the answer route: a comment never counts. Offering moves the ticket to `waiting_client`, answering to `in_progress`.
-  Resolving, closing or rejecting the ticket ends the round (`settle`).
+  Resolving, closing or rejecting the ticket ends the round (`settle`). `release`, set when the client accepts, says whether the version
+  may be released; a person with `releases_authorize` authorizes one that waits (`authorize_release`).
 - **Activity of the settings** (M6-S): `model_connection.created`, `model_connection.updated` (the fields that changed, never a value of the key), `model_connection.removed`, `model_connection.tested` (the result) and `assistant.updated` (the old and new values of the connection, model, effort and training switch). The `entity_type` is `model_connection` or `assistant`. These rows are read by a session with `integrations_manage` only, in the count and the page of the activity log: anybody else and a personal token, an administrator's included, see none of them (M6 security review).
 - **OAuth** (M5-A, decisions in `docs/milestones/M5-oauth.md`): the authorization server lives under `/oauth` and `/.well-known`,
   outside `/api`. Its three metadata documents are built from `TASKEL_PUBLIC_URL` only, never from the `Host` header, and they are the
