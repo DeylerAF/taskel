@@ -14,6 +14,7 @@ use crate::{
     actor::Actor,
     config::AssistantLimits,
     domain::{
+        access::Permission,
         activity::{self, Changes, Entry},
         assistant_draft::{self, AssistantDraft},
         assistant_exchange::MAX_MESSAGE_CHARS,
@@ -327,7 +328,7 @@ pub async fn read(
     actor: &Actor,
     now: DateTime<Utc>,
 ) -> Result<AssistantSettingsDto, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     settings_dto(db, ctx, now).await
 }
 
@@ -342,7 +343,7 @@ pub async fn replace(
     input: UpdateAssistantSettings,
     now: DateTime<Utc>,
 ) -> Result<AssistantSettingsDto, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let connection_id = match input.connection_id {
         Clearable::Keep => {
             return Err(AppError::field(

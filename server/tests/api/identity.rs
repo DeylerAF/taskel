@@ -30,6 +30,8 @@ fn new_user(email: &str, kind: UserKind, role: UserRole, client_id: Option<Uuid>
         client_id,
         locale: None,
         timezone: None,
+        profile_id: None,
+        scope: None,
     }
 }
 

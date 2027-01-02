@@ -153,7 +153,8 @@ pub async fn authenticate(db: &PgPool, token: &str, now: DateTime<Utc>) -> Resul
     let row = sqlx::query_as::<_, SessionAuthRow>(
         "SELECT s.id AS session_id, s.via, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, \
                 u.id AS user_id, u.kind, u.role, u.client_id, u.locale, u.timezone, \
-                u.is_active AS user_active, c.is_active AS client_active \
+                u.is_active AS user_active, c.is_active AS client_active, u.scope_all, \
+                (SELECT pr.permissions FROM profiles pr WHERE pr.id = u.profile_id) AS permissions \
          FROM sessions s \
          JOIN users u ON u.id = s.user_id \
          LEFT JOIN clients c ON c.id = u.client_id \

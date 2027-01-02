@@ -1792,7 +1792,7 @@ async fn a_forbidden_answer_of_mcp_carries_no_scope_challenge(pool: PgPool) {
     let (access, _) = tokens_of(&token(&app, &code_exchange(&code, &[], &[])).await);
     let client = seed::client(&pool, "Acme", "acme").await;
     sqlx::query(
-        "UPDATE users SET kind = 'client', role = 'client_user', client_id = $2 WHERE id = $1",
+        "UPDATE users SET kind = 'client', role = 'client_user', profile_id = NULL, client_id = $2 WHERE id = $1",
     )
     .bind(admin)
     .bind(client)

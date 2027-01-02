@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     auth::tokens,
     domain::{
+        access::Permission,
         auth,
         common::{Locale, UserKind, UserRole, Via},
     },
@@ -39,6 +40,10 @@ pub struct Actor {
     pub role: UserRole,
     /// The client of a client user; `None` for staff.
     pub client_id: Option<Uuid>,
+    /// What the profile of a person of the team allows (docs/permissions.md). Empty for a client user.
+    pub permissions: Vec<Permission>,
+    /// True when a person of the team sees the whole company. When false, `access::sees` says what it sees.
+    pub scope_all: bool,
     pub via: Via,
     /// The name of the MCP client, when the call comes from one (milestone M2).
     pub client_label: Option<String>,
@@ -57,13 +62,23 @@ impl Actor {
         }
     }
 
-    /// Only admins pass.
-    pub fn require_admin(&self) -> Result<(), AppError> {
-        if self.kind == UserKind::Staff && self.role == UserRole::Admin {
+    /// True when the profile of the caller allows `permission`.
+    pub fn can(&self, permission: Permission) -> bool {
+        self.kind == UserKind::Staff && self.permissions.contains(&permission)
+    }
+
+    /// Passes when the profile of the caller allows `permission`; a client user never does.
+    pub fn require(&self, permission: Permission) -> Result<(), AppError> {
+        if self.can(permission) {
             Ok(())
         } else {
             Err(AppError::Forbidden)
         }
+    }
+
+    /// Passes when the caller may do everything in `permissions`: nobody gives, or takes over, more than they have.
+    pub fn require_all(&self, permissions: &[Permission]) -> Result<(), AppError> {
+        permissions.iter().try_for_each(|one| self.require(*one))
     }
 
     /// The id of the session that made the request. A personal token and an OAuth token are `forbidden`: credential management
@@ -75,16 +90,11 @@ impl Actor {
         }
     }
 
-    /// The administration panel (milestone M6-S): an administrator with a session. A personal token is refused even for an
-    /// administrator, and so is every member and client user.
-    pub fn require_admin_session(&self) -> Result<(), AppError> {
+    /// `permission`, asked from a session. A personal token is refused whatever the profile of its person: the administration panel
+    /// and the access of the team are changed by somebody who signed in (milestone M6-S).
+    pub fn require_in_session(&self, permission: Permission) -> Result<(), AppError> {
         self.require_session()?;
-        self.require_admin()
-    }
-
-    /// True when the caller may see `client_id`: every staff member, and the users of that client.
-    pub fn can_access_client(&self, client_id: Uuid) -> bool {
-        self.kind == UserKind::Staff || self.client_id == Some(client_id)
+        self.require(permission)
     }
 }
 
@@ -120,6 +130,8 @@ mod tests {
             kind,
             role,
             client_id,
+            permissions: Permission::of_role(role),
+            scope_all: true,
             via: Via::Web,
             client_label: None,
             locale: Locale::Es,
@@ -147,12 +159,26 @@ mod tests {
     }
 
     #[test]
-    fn only_admins_pass_the_admin_check() {
+    fn a_permission_comes_from_the_profile_and_never_from_being_a_client() {
         let admin = actor(UserKind::Staff, UserRole::Admin, None, session());
         let member = actor(UserKind::Staff, UserRole::Member, None, session());
+        let mut client = actor(
+            UserKind::Client,
+            UserRole::ClientAdmin,
+            Some(Uuid::nil()),
+            session(),
+        );
+        client.permissions = Permission::ALL.to_vec();
 
-        assert!(admin.require_admin().is_ok());
-        assert!(matches!(member.require_admin(), Err(AppError::Forbidden)));
+        assert!(admin.require(Permission::TeamManage).is_ok());
+        assert!(member.require(Permission::TicketsWork).is_ok());
+        assert!(matches!(
+            member.require(Permission::TeamManage),
+            Err(AppError::Forbidden)
+        ));
+        assert!(client.require(Permission::TicketsWork).is_err());
+        assert!(admin.require_all(&member.permissions).is_ok());
+        assert!(member.require_all(&admin.permissions).is_err());
     }
 
     #[test]
@@ -189,23 +215,5 @@ mod tests {
             oauth_actor.require_staff().is_ok(),
             "the staff member's own rights"
         );
-    }
-
-    #[test]
-    fn client_users_see_their_own_client_and_staff_see_every_client() {
-        let acme = Uuid::from_u128(1);
-        let globex = Uuid::from_u128(2);
-        let client_admin = actor(
-            UserKind::Client,
-            UserRole::ClientAdmin,
-            Some(acme),
-            session(),
-        );
-        let member = actor(UserKind::Staff, UserRole::Member, None, session());
-
-        assert!(client_admin.can_access_client(acme));
-        assert!(!client_admin.can_access_client(globex));
-        assert!(member.can_access_client(acme));
-        assert!(member.can_access_client(globex));
     }
 }

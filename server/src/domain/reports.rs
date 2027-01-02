@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         common::{Locale, UserKind},
         projects,
         tasks::TaskStatus,
@@ -589,10 +590,13 @@ struct EntryScope {
     client_id: Option<Uuid>,
     user_id: Option<Uuid>,
     billable: Option<bool>,
+    /// The SQL condition of the projects `p` that the caller sees.
+    seen: String,
 }
 
 impl EntryScope {
     fn new(
+        actor: &Actor,
         period: Period,
         project: Option<&str>,
         client_id: Option<&str>,
@@ -605,17 +609,19 @@ impl EntryScope {
             client_id: id_filter("client_id", client_id, CLIENT_MESSAGE)?,
             user_id: id_filter("user_id", user_id, PERSON_MESSAGE)?,
             billable,
+            seen: access::sees(actor, "p.client_id", "p.id"),
         })
     }
 }
 
 /// The totals of the entries of `scope`: minutes, billable minutes and the number of entries.
 async fn entry_totals(db: &PgPool, scope: &EntryScope) -> Result<TimeTotals, AppError> {
+    let seen = &scope.seen;
     let sql = format!(
         "SELECT COALESCE(SUM({ENTRY_MINUTES_SQL}), 0)::bigint, \
                 COALESCE(SUM(CASE WHEN te.billable THEN {ENTRY_MINUTES_SQL} ELSE 0 END), 0)::bigint, \
                 COUNT(*)::bigint \
-         {ENTRY_FROM} WHERE {ENTRY_WHERE}"
+         {ENTRY_FROM} WHERE {ENTRY_WHERE} AND {seen}"
     );
     let (minutes, billable_minutes, entries): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(sql))
         .bind(scope.period.from)
@@ -636,7 +642,7 @@ async fn entry_totals(db: &PgPool, scope: &EntryScope) -> Result<TimeTotals, App
 /// The SQL of the rows of a time report (see [`time_rows`]). Every grouping fetches at most [`FETCHED_REPORT_ROWS`] rows. A date
 /// grouping is in date order, so its cut keeps the earliest days; the zero fill and `truncated` of [`time`] then stay as they are.
 /// Any other grouping is largest first, so its cut keeps the largest rows.
-fn time_rows_sql(group: ReportGroup, split: Option<ReportGroup>) -> String {
+fn time_rows_sql(group: ReportGroup, split: Option<ReportGroup>, seen: &str) -> String {
     let (key, label) = group.time_sql();
     let (split_key, split_label) =
         split.map_or(("NULL::text", "NULL::text"), ReportGroup::time_sql);
@@ -650,7 +656,7 @@ fn time_rows_sql(group: ReportGroup, split: Option<ReportGroup>) -> String {
                 COALESCE(SUM({ENTRY_MINUTES_SQL}), 0)::bigint AS minutes, \
                 COALESCE(SUM(CASE WHEN te.billable THEN {ENTRY_MINUTES_SQL} ELSE 0 END), 0)::bigint AS billable_minutes, \
                 COUNT(*)::bigint AS entries \
-         {ENTRY_FROM} WHERE {ENTRY_WHERE} \
+         {ENTRY_FROM} WHERE {ENTRY_WHERE} AND {seen} \
          GROUP BY 1, 2, 3, 4 ORDER BY {order} LIMIT {FETCHED_REPORT_ROWS}"
     )
 }
@@ -664,15 +670,16 @@ async fn time_rows(
     group: ReportGroup,
     split: Option<ReportGroup>,
 ) -> Result<Vec<TimeReportRow>, AppError> {
-    let rows = sqlx::query_as::<_, TimeReportRow>(AssertSqlSafe(time_rows_sql(group, split)))
-        .bind(scope.period.from)
-        .bind(scope.period.to)
-        .bind(scope.project.as_deref())
-        .bind(scope.client_id)
-        .bind(scope.user_id)
-        .bind(scope.billable)
-        .fetch_all(db)
-        .await?;
+    let rows =
+        sqlx::query_as::<_, TimeReportRow>(AssertSqlSafe(time_rows_sql(group, split, &scope.seen)))
+            .bind(scope.period.from)
+            .bind(scope.period.to)
+            .bind(scope.project.as_deref())
+            .bind(scope.client_id)
+            .bind(scope.user_id)
+            .bind(scope.billable)
+            .fetch_all(db)
+            .await?;
     Ok(rows)
 }
 
@@ -719,7 +726,7 @@ pub async fn time(
     query: TimeQuery,
     now: DateTime<Utc>,
 ) -> Result<TimeReportDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::ReportsView)?;
     let period = Period::resolve(query.from, query.to, today_of(actor, now))?;
     let group = match present(query.group_by.as_deref()) {
         Some(raw) => ReportGroup::parse("group_by", raw)?,
@@ -729,6 +736,7 @@ pub async fn time(
         .map(|raw| ReportGroup::parse("split_by", raw))
         .transpose()?;
     let scope = EntryScope::new(
+        actor,
         period,
         query.project.as_deref(),
         query.client_id.as_deref(),
@@ -769,11 +777,12 @@ struct CsvEntry {
 
 /// The entries of `scope`, in date order, for the CSV.
 async fn csv_entries(db: &PgPool, scope: &EntryScope) -> Result<Vec<CsvEntry>, AppError> {
+    let seen = &scope.seen;
     let sql = format!(
         "SELECT te.work_date, u.name AS person, c.name AS client, p.key AS project, \
                 p.key || '-' || t.number::text AS task_key, t.title AS task_title, \
                 {ENTRY_MINUTES_SQL} AS minutes, te.billable, te.note \
-         {ENTRY_FROM} WHERE {ENTRY_WHERE} ORDER BY te.work_date, te.started_at, te.id"
+         {ENTRY_FROM} WHERE {ENTRY_WHERE} AND {seen} ORDER BY te.work_date, te.started_at, te.id"
     );
     let rows = sqlx::query_as::<_, CsvEntry>(AssertSqlSafe(sql))
         .bind(scope.period.from)
@@ -886,7 +895,7 @@ pub async fn time_csv(
     query: TimeCsvQuery,
     now: DateTime<Utc>,
 ) -> Result<EntriesFile, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::ReportsView)?;
     let period = Period::resolve(query.from, query.to, today_of(actor, now))?;
     let separator = match present(query.separator.as_deref()) {
         None | Some("comma") => ',',
@@ -894,6 +903,7 @@ pub async fn time_csv(
         Some(_) => return Err(AppError::field("separator", SEPARATOR_MESSAGE)),
     };
     let scope = EntryScope::new(
+        actor,
         period,
         query.project.as_deref(),
         query.client_id.as_deref(),
@@ -920,11 +930,12 @@ pub async fn time_csv(
 async fn task_status_counts(
     db: &PgPool,
     project: Option<&str>,
+    seen: &str,
 ) -> Result<Vec<TaskStatusCount>, AppError> {
-    let rows: Vec<(TaskStatus, i64)> = sqlx::query_as(
+    let rows: Vec<(TaskStatus, i64)> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT t.status, COUNT(*)::bigint FROM tasks t JOIN projects p ON p.id = t.project_id \
-         WHERE ($1::text IS NULL OR p.key = $1) GROUP BY t.status",
-    )
+         WHERE ($1::text IS NULL OR p.key = $1) AND {seen} GROUP BY t.status"
+    )))
     .bind(project)
     .fetch_all(db)
     .await?;
@@ -949,6 +960,7 @@ fn count_of<T: PartialEq>(rows: &[(T, i64)], wanted: &T) -> i64 {
 async fn tasks_per_week(
     db: &PgPool,
     project: Option<&str>,
+    seen: &str,
     column: &'static str,
     tz: &str,
     period: Period,
@@ -956,7 +968,7 @@ async fn tasks_per_week(
     let sql = format!(
         "SELECT x.d - (EXTRACT(ISODOW FROM x.d)::int - 1) AS week, COUNT(*)::bigint AS n \
          FROM (SELECT ({column} AT TIME ZONE $2)::date AS d FROM tasks t JOIN projects p ON p.id = t.project_id \
-               WHERE ($1::text IS NULL OR p.key = $1) AND {column} IS NOT NULL) x \
+               WHERE ($1::text IS NULL OR p.key = $1) AND {seen} AND {column} IS NOT NULL) x \
          WHERE x.d BETWEEN $3 AND $4 GROUP BY 1"
     );
     let rows: Vec<(NaiveDate, i64)> = sqlx::query_as(AssertSqlSafe(sql))
@@ -973,12 +985,13 @@ async fn tasks_per_week(
 async fn overdue_total(
     db: &PgPool,
     project: Option<&str>,
+    seen: &str,
     today: NaiveDate,
 ) -> Result<i64, AppError> {
-    let total: i64 = sqlx::query_scalar(
+    let total: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*)::bigint FROM tasks t JOIN projects p ON p.id = t.project_id \
-         WHERE t.status NOT IN ('done', 'canceled') AND t.due_date < $1 AND ($2::text IS NULL OR p.key = $2)",
-    )
+         WHERE t.status NOT IN ('done', 'canceled') AND t.due_date < $1 AND ($2::text IS NULL OR p.key = $2) AND {seen}"
+    )))
     .bind(today)
     .bind(project)
     .fetch_one(db)
@@ -990,15 +1003,16 @@ async fn overdue_total(
 async fn overdue_tasks(
     db: &PgPool,
     project: Option<&str>,
+    seen: &str,
     today: NaiveDate,
 ) -> Result<Vec<OverdueTask>, AppError> {
-    let rows = sqlx::query_as::<_, OverdueTask>(
+    let rows = sqlx::query_as::<_, OverdueTask>(AssertSqlSafe(format!(
         "SELECT p.key || '-' || t.number::text AS key, t.title, p.key AS project_key, t.status, \
                 a.name AS assignee_name, t.due_date, ($1::date - t.due_date)::bigint AS days_overdue \
          FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN users a ON a.id = t.assignee_id \
-         WHERE t.status NOT IN ('done', 'canceled') AND t.due_date < $1 AND ($2::text IS NULL OR p.key = $2) \
-         ORDER BY t.due_date, p.key, t.number LIMIT $3",
-    )
+         WHERE t.status NOT IN ('done', 'canceled') AND t.due_date < $1 AND ($2::text IS NULL OR p.key = $2) AND {seen} \
+         ORDER BY t.due_date, p.key, t.number LIMIT $3"
+    )))
     .bind(today)
     .bind(project)
     .bind(TOP_TASKS)
@@ -1012,6 +1026,7 @@ async fn overdue_tasks(
 async fn over_estimate_tasks(
     db: &PgPool,
     project: Option<&str>,
+    seen: &str,
     tz: &str,
     period: Period,
 ) -> Result<Vec<OverEstimateTask>, AppError> {
@@ -1026,7 +1041,7 @@ async fn over_estimate_tasks(
                FROM tasks t JOIN projects p ON p.id = t.project_id \
                WHERE t.estimate_minutes IS NOT NULL AND t.completed_at IS NOT NULL \
                  AND (t.completed_at AT TIME ZONE $1)::date BETWEEN $2 AND $3 \
-                 AND ($4::text IS NULL OR p.key = $4)) x \
+                 AND ($4::text IS NULL OR p.key = $4) AND {seen}) x \
          ORDER BY overrun_minutes DESC, x.key LIMIT $5"
     );
     let rows = sqlx::query_as::<_, OverEstimateTask>(AssertSqlSafe(sql))
@@ -1047,14 +1062,16 @@ pub async fn tasks(
     query: TasksQuery,
     now: DateTime<Utc>,
 ) -> Result<TaskReportDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::ReportsView)?;
     let today = today_of(actor, now);
     let period = Period::resolve(query.from, query.to, today)?;
     let project = project_filter(present(query.project.as_deref()))?;
     let project = project.as_deref();
+    let seen = access::sees(actor, "p.client_id", "p.id");
+    let seen = seen.as_str();
     let tz = actor.tz.name();
-    let created = tasks_per_week(db, project, "t.created_at", tz, period).await?;
-    let completed = tasks_per_week(db, project, "t.completed_at", tz, period).await?;
+    let created = tasks_per_week(db, project, seen, "t.created_at", tz, period).await?;
+    let completed = tasks_per_week(db, project, seen, "t.completed_at", tz, period).await?;
     let per_week = period
         .weeks()
         .into_iter()
@@ -1067,11 +1084,11 @@ pub async fn tasks(
     Ok(TaskReportDto {
         from: period.from,
         to: period.to,
-        by_status: task_status_counts(db, project).await?,
+        by_status: task_status_counts(db, project, seen).await?,
         per_week,
-        overdue_total: overdue_total(db, project, today).await?,
-        overdue: overdue_tasks(db, project, today).await?,
-        over_estimate: over_estimate_tasks(db, project, tz, period).await?,
+        overdue_total: overdue_total(db, project, seen, today).await?,
+        overdue: overdue_tasks(db, project, seen, today).await?,
+        over_estimate: over_estimate_tasks(db, project, seen, tz, period).await?,
     })
 }
 
@@ -1085,27 +1102,31 @@ struct TicketScope<'a> {
     project: Option<&'a str>,
     assignee: Option<Uuid>,
     ai: bool,
+    /// The SQL condition of the tickets `t` that the caller sees.
+    seen: &'a str,
 }
 
 impl<'a> TicketScope<'a> {
     /// The scope of the ticket report: the client filter and the consent rule.
-    fn for_report(client: Option<Uuid>, ai: bool) -> Self {
+    fn for_report(client: Option<Uuid>, ai: bool, seen: &'a str) -> Self {
         Self {
             client,
             project: None,
             assignee: None,
             ai,
+            seen,
         }
     }
 
     /// The scope of the summary's ticket figures: the filters of its entries (the client, the project key and the person as
     /// the assignee) and the consent rule.
-    fn for_summary(scope: &'a EntryScope, ai: bool) -> Self {
+    fn for_summary(scope: &'a EntryScope, ai: bool, seen: &'a str) -> Self {
         Self {
             client: scope.client_id,
             project: scope.project.as_deref(),
             assignee: scope.user_id,
             ai,
+            seen,
         }
     }
 }
@@ -1121,8 +1142,9 @@ async fn ticket_status_counts(
     db: &PgPool,
     scope: TicketScope<'_>,
 ) -> Result<Vec<TicketStatusCount>, AppError> {
+    let seen = scope.seen;
     let sql = format!(
-        "SELECT t.status, COUNT(*)::bigint {TICKET_FROM} WHERE {TICKET_WHERE} GROUP BY t.status"
+        "SELECT t.status, COUNT(*)::bigint {TICKET_FROM} WHERE {TICKET_WHERE} AND {seen} GROUP BY t.status"
     );
     let rows: Vec<(TicketStatus, i64)> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(scope.client)
@@ -1145,8 +1167,9 @@ async fn ticket_kind_counts(
     db: &PgPool,
     scope: TicketScope<'_>,
 ) -> Result<Vec<TicketKindCount>, AppError> {
+    let seen = scope.seen;
     let sql = format!(
-        "SELECT t.kind, COUNT(*)::bigint {TICKET_FROM} WHERE {TICKET_WHERE} GROUP BY t.kind"
+        "SELECT t.kind, COUNT(*)::bigint {TICKET_FROM} WHERE {TICKET_WHERE} AND {seen} GROUP BY t.kind"
     );
     let rows: Vec<(TicketKind, i64)> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(scope.client)
@@ -1169,8 +1192,9 @@ async fn ticket_priority_counts(
     db: &PgPool,
     scope: TicketScope<'_>,
 ) -> Result<Vec<TicketPriorityCount>, AppError> {
+    let seen = scope.seen;
     let sql = format!(
-        "SELECT t.priority, COUNT(*)::bigint {TICKET_FROM} WHERE {TICKET_WHERE} GROUP BY t.priority"
+        "SELECT t.priority, COUNT(*)::bigint {TICKET_FROM} WHERE {TICKET_WHERE} AND {seen} GROUP BY t.priority"
     );
     let rows: Vec<(TicketPriority, i64)> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(scope.client)
@@ -1197,10 +1221,11 @@ async fn tickets_per_week(
     tz: &str,
     period: Period,
 ) -> Result<BTreeMap<NaiveDate, i64>, AppError> {
+    let seen = scope.seen;
     let sql = format!(
         "SELECT x.d - (EXTRACT(ISODOW FROM x.d)::int - 1) AS week, COUNT(*)::bigint AS n \
          FROM (SELECT ({column} AT TIME ZONE $5)::date AS d {TICKET_FROM} \
-               WHERE {TICKET_WHERE} AND {column} IS NOT NULL) x \
+               WHERE {TICKET_WHERE} AND {seen} AND {column} IS NOT NULL) x \
          WHERE x.d BETWEEN $6 AND $7 GROUP BY 1"
     );
     let rows: Vec<(NaiveDate, i64)> = sqlx::query_as(AssertSqlSafe(sql))
@@ -1227,12 +1252,13 @@ async fn response_stats(
     period: Period,
     reply_column: &'static str,
 ) -> Result<ResponseStats, AppError> {
+    let seen = scope.seen;
     let sql = format!(
         "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x.s) AS median, \
                 percentile_cont(0.9) WITHIN GROUP (ORDER BY x.s) AS p90, \
                 COUNT(x.s)::bigint AS n \
          FROM (SELECT EXTRACT(EPOCH FROM ({reply_column} - t.created_at))::float8 AS s {TICKET_FROM} \
-               WHERE {TICKET_WHERE} AND {reply_column} IS NOT NULL \
+               WHERE {TICKET_WHERE} AND {seen} AND {reply_column} IS NOT NULL \
                  AND (t.created_at AT TIME ZONE $5)::date BETWEEN $6 AND $7) x"
     );
     let (median, p90, count): (Option<f64>, Option<f64>, i64) = sqlx::query_as(AssertSqlSafe(sql))
@@ -1259,9 +1285,10 @@ async fn top_clients(
     tz: &str,
     period: Period,
 ) -> Result<Vec<ClientTickets>, AppError> {
+    let seen = scope.seen;
     let sql = format!(
         "SELECT c.id AS client_id, c.name AS client_name, COUNT(*)::bigint AS tickets {TICKET_FROM} \
-         WHERE {TICKET_WHERE} AND (t.created_at AT TIME ZONE $5)::date BETWEEN $6 AND $7 \
+         WHERE {TICKET_WHERE} AND {seen} AND (t.created_at AT TIME ZONE $5)::date BETWEEN $6 AND $7 \
          GROUP BY c.id, c.name ORDER BY tickets DESC, c.name, c.id LIMIT $8"
     );
     let rows = sqlx::query_as::<_, ClientTickets>(AssertSqlSafe(sql))
@@ -1285,7 +1312,7 @@ pub async fn tickets(
     query: TicketsQuery,
     now: DateTime<Utc>,
 ) -> Result<TicketReportDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::ReportsView)?;
     let period = Period::resolve(query.from, query.to, today_of(actor, now))?;
     let client = id_filter(
         "client_id",
@@ -1293,7 +1320,8 @@ pub async fn tickets(
         CLIENT_MESSAGE,
     )?;
     let tz = actor.tz.name();
-    let scope = TicketScope::for_report(client, tickets::ai_facing(actor));
+    let seen = tickets::seen(actor);
+    let scope = TicketScope::for_report(client, tickets::ai_facing(actor), &seen);
     let created = tickets_per_week(db, scope, "t.created_at", tz, period).await?;
     let resolved = tickets_per_week(db, scope, "t.resolved_at", tz, period).await?;
     let per_week = period
@@ -1323,15 +1351,16 @@ pub async fn tickets(
 async fn my_minutes(
     db: &PgPool,
     me: Uuid,
+    seen: &str,
     today: NaiveDate,
     week: Period,
 ) -> Result<(i64, i64), AppError> {
     let sql = format!(
         "SELECT COALESCE(SUM(CASE WHEN te.work_date = $2 THEN {ENTRY_MINUTES_SQL} END), 0)::bigint, \
                 COALESCE(SUM({ENTRY_MINUTES_SQL}), 0)::bigint \
-         FROM time_entries te \
+         {ENTRY_FROM} \
          WHERE te.user_id = $1 AND te.deleted_at IS NULL AND te.ended_at IS NOT NULL \
-           AND te.work_date BETWEEN $3 AND $4"
+           AND te.work_date BETWEEN $3 AND $4 AND {seen}"
     );
     Ok(sqlx::query_as(AssertSqlSafe(sql))
         .bind(me)
@@ -1344,7 +1373,10 @@ async fn my_minutes(
 
 /// The people with a counted entry under `scope`: the people of the team's entries that the filters keep.
 async fn people_with_entries(db: &PgPool, scope: &EntryScope) -> Result<i64, AppError> {
-    let sql = format!("SELECT COUNT(DISTINCT te.user_id)::bigint {ENTRY_FROM} WHERE {ENTRY_WHERE}");
+    let seen = &scope.seen;
+    let sql = format!(
+        "SELECT COUNT(DISTINCT te.user_id)::bigint {ENTRY_FROM} WHERE {ENTRY_WHERE} AND {seen}"
+    );
     let people: i64 = sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(scope.period.from)
         .bind(scope.period.to)
@@ -1382,7 +1414,8 @@ async fn summary_tasks(
                               AND (t.completed_at AT TIME ZONE $3)::date BETWEEN $4 AND $5)::bigint, \
            COUNT(*) FILTER (WHERE t.completed_at IS NOT NULL AND (t.completed_at AT TIME ZONE $3)::date BETWEEN $4 AND $5 \
                               AND {TASK_SCOPE})::bigint \
-         FROM tasks t JOIN projects p ON p.id = t.project_id"
+         FROM tasks t JOIN projects p ON p.id = t.project_id WHERE {seen}",
+        seen = scope.seen
     );
     let (open_mine, open_all, overdue_mine, overdue_all, completed_mine, completed_all): (
         i64,
@@ -1419,10 +1452,11 @@ async fn summary_ticket_counts(
     period: Period,
     scope: TicketScope<'_>,
 ) -> Result<(i64, i64), AppError> {
+    let seen = scope.seen;
     let sql = format!(
         "SELECT COUNT(*) FILTER (WHERE (t.created_at AT TIME ZONE $5)::date BETWEEN $6 AND $7)::bigint, \
                 COUNT(*) FILTER (WHERE t.resolved_at IS NOT NULL AND (t.resolved_at AT TIME ZONE $5)::date BETWEEN $6 AND $7)::bigint \
-         {TICKET_FROM} WHERE {TICKET_WHERE}"
+         {TICKET_FROM} WHERE {TICKET_WHERE} AND {seen}"
     );
     Ok(sqlx::query_as(AssertSqlSafe(sql))
         .bind(scope.client)
@@ -1438,10 +1472,10 @@ async fn summary_ticket_counts(
 
 /// The tickets unread for the caller, over every ticket the AI rule lets it see: the unread filter of the ticket list. The
 /// filters of the summary never change it. Binds `$1` the caller, `$2` true (internal messages count), `$3` the AI rule.
-async fn unread_for_caller(db: &PgPool, me: Uuid, ai: bool) -> Result<i64, AppError> {
+async fn unread_for_caller(db: &PgPool, me: Uuid, ai: bool, seen: &str) -> Result<i64, AppError> {
     let sql = format!(
         "SELECT COUNT(*) FILTER (WHERE {UNREAD})::bigint FROM tickets t JOIN clients c ON c.id = t.client_id \
-         WHERE (NOT $3::bool OR c.ai_enabled)"
+         WHERE (NOT $3::bool OR c.ai_enabled) AND {seen}"
     );
     Ok(sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(me)
@@ -1451,7 +1485,8 @@ async fn unread_for_caller(db: &PgPool, me: Uuid, ai: bool) -> Result<i64, AppEr
         .await?)
 }
 
-/// The summary (`GET /reports/summary`). Staff only. The filters are checked as the time report checks them; an unknown value
+/// The summary (`GET /reports/summary`). Staff only, over what the caller sees. The time figures of the team are everybody's only for
+/// whoever reads the reports; for anybody else they are the caller's own. The filters are checked as the time report checks them; an unknown value
 /// matches nothing, as it does there.
 pub async fn summary(
     db: &PgPool,
@@ -1463,6 +1498,7 @@ pub async fn summary(
     let today = today_of(actor, now);
     let period = Period::resolve(query.from, query.to, today)?;
     let scope = EntryScope::new(
+        actor,
         period,
         query.project.as_deref(),
         query.client_id.as_deref(),
@@ -1476,10 +1512,20 @@ pub async fn summary(
     let tz = actor.tz.name();
     let ai = tickets::ai_facing(actor);
     let me = actor.user_id;
-    let (my_minutes_today, my_minutes_this_week) = my_minutes(db, me, today, week).await?;
-    let team = entry_totals(db, &scope).await?;
-    let people_with_time = people_with_entries(db, &scope).await?;
-    let ticket_scope = TicketScope::for_summary(&scope, ai);
+    let (my_minutes_today, my_minutes_this_week) =
+        my_minutes(db, me, &scope.seen, today, week).await?;
+    let time_scope = if actor.can(Permission::ReportsView) {
+        scope.clone()
+    } else {
+        EntryScope {
+            user_id: Some(me),
+            ..scope.clone()
+        }
+    };
+    let team = entry_totals(db, &time_scope).await?;
+    let people_with_time = people_with_entries(db, &time_scope).await?;
+    let seen = tickets::seen(actor);
+    let ticket_scope = TicketScope::for_summary(&scope, ai, &seen);
     let open_by_status = ticket_status_counts(db, ticket_scope)
         .await?
         .into_iter()
@@ -1502,7 +1548,7 @@ pub async fn summary(
             open_by_status,
             created,
             resolved,
-            unread_for_me: unread_for_caller(db, me, ai).await?,
+            unread_for_me: unread_for_caller(db, me, ai, &seen).await?,
             first_response: response_stats(db, ticket_scope, tz, period, "t.first_response_at")
                 .await?,
             resolution: response_stats(db, ticket_scope, tz, period, "t.resolved_at").await?,
@@ -1522,7 +1568,11 @@ pub async fn portal_summary(
         return Err(AppError::Forbidden);
     }
     let client = actor.client_id.unwrap_or(Uuid::nil());
-    let by_status = ticket_status_counts(db, TicketScope::for_report(Some(client), false)).await?;
+    let by_status = ticket_status_counts(
+        db,
+        TicketScope::for_report(Some(client), false, &tickets::seen(actor)),
+    )
+    .await?;
     let open = by_status
         .iter()
         .filter(|count| count.status.is_open())
@@ -1645,7 +1695,7 @@ mod tests {
         for group in [ReportGroup::Day, ReportGroup::Week, ReportGroup::Project] {
             for split in [None, Some(ReportGroup::Task)] {
                 assert!(
-                    time_rows_sql(group, split).ends_with(&fetch),
+                    time_rows_sql(group, split, "true").ends_with(&fetch),
                     "{group:?} split {split:?} must fetch with the same limit"
                 );
             }

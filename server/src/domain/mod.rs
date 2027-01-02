@@ -1,6 +1,7 @@
 //! Business rules and SQL (SPEC section 1). Nothing outside this module writes SQL or decides what a user may do.
 //! DTOs that the frontend needs live next to the code that produces them and derive `ts_rs::TS`.
 
+pub mod access;
 pub mod activity;
 pub mod agents;
 pub mod api_tokens;
@@ -23,6 +24,7 @@ pub mod oauth_clients;
 pub mod oauth_grants;
 pub mod oauth_requests;
 pub mod oauth_tokens;
+pub mod profiles;
 pub mod projects;
 pub mod reports;
 pub mod sessions;

@@ -19,6 +19,7 @@ use crate::{
     auth::limiter::LoginLimiter,
     config::{AssistantLimits, allowed_origin},
     domain::{
+        access::Permission,
         activity::{self, Entry},
         common::{Clearable, Page},
         validation,
@@ -328,7 +329,7 @@ pub async fn list(
     actor: &Actor,
     page: Page,
 ) -> Result<ModelConnectionList, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections")
         .fetch_one(db)
         .await?;
@@ -355,7 +356,7 @@ pub async fn create(
     input: CreateModelConnection,
     now: DateTime<Utc>,
 ) -> Result<ModelConnectionDto, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let label = validation::connection_label(&input.label)?;
     let key = ApiKey::new(validation::api_key(input.api_key.as_str())?);
     let base = match input.base_url.as_deref().map(str::trim) {
@@ -416,7 +417,7 @@ pub async fn update(
     input: UpdateModelConnection,
     now: DateTime<Utc>,
 ) -> Result<ModelConnectionDto, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let label = input
         .label
         .as_deref()
@@ -510,7 +511,7 @@ pub async fn remove(
     id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let mut tx = db.begin().await?;
     let current = find_locked(&mut tx, id).await?.ok_or(AppError::NotFound)?;
     if current.in_use {
@@ -558,7 +559,7 @@ pub async fn test(
     id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<ConnectionTest, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     tests
         .begin_attempt(&actor.user_id.to_string(), now)
         .map_err(|retry_after_secs| AppError::RateLimited { retry_after_secs })?;

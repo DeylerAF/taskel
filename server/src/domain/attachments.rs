@@ -13,13 +13,14 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         activity::{self, Entry, logged_text},
         common::UserKind,
         file_check::{self, FileKind},
@@ -562,7 +563,7 @@ async fn answer(
 }
 
 /// Checks what an upload needs before its file is read (milestone M4-0S, item 4): the ticket is visible to the caller
-/// (`not_found`); a client does not add to a closed or rejected ticket (`conflict`); the ticket holds fewer files than its cap
+/// (`not_found`); a person of the team works tickets (`forbidden`); a client does not add to a closed or rejected ticket (`conflict`); the ticket holds fewer files than its cap
 /// (`conflict`); and a client's stored files are not already at its byte cap, which every file would pass (`conflict`). The
 /// file itself is checked by [`upload`], after it is read. The checks write nothing.
 pub async fn ensure_upload_target(
@@ -572,6 +573,9 @@ pub async fn ensure_upload_target(
 ) -> Result<(), AppError> {
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
+    if actor.kind == UserKind::Staff {
+        actor.require(Permission::TicketsWork)?;
+    }
     if actor.kind == UserKind::Client && ticket.status.is_closed() {
         return Err(AppError::Conflict(
             "This ticket is closed, so it takes no new files.".to_owned(),
@@ -594,7 +598,8 @@ pub async fn ensure_upload_target(
     Ok(())
 }
 
-/// Uploads a file to the ticket `raw_key` (`POST /tickets/{key}/attachments`). Both kinds of user may upload. `message_id`, when
+/// Uploads a file to the ticket `raw_key` (`POST /tickets/{key}/attachments`). A client user may upload, and whoever works tickets; a file
+/// that the client sees also needs the permission to reply to clients. `message_id`, when
 /// given, hangs the file on a message of the ticket: a client may use only its own public sent messages, staff any message of
 /// the ticket. The checks run in the order of the ticket rules: the ticket is visible (`not_found`); the message is one the caller
 /// may use (`not_found`, or `forbidden` for another person's message); a client user's closed ticket takes no file (`conflict`);
@@ -681,6 +686,13 @@ async fn check_upload_target(
         Some(message) => message_target(&mut *conn, actor, ticket.id, message).await?,
         None => true,
     };
+    if actor.kind == UserKind::Staff {
+        actor.require(Permission::TicketsWork)?;
+        // A file that the client sees is part of what the team answers.
+        if client_visible {
+            actor.require(Permission::TicketsReply)?;
+        }
+    }
     if actor.kind == UserKind::Client && ticket.status.is_closed() {
         return Err(AppError::Conflict(
             "This ticket is closed, so it takes no new files.".to_owned(),
@@ -856,16 +868,15 @@ pub async fn authorize_download(
     id: Uuid,
 ) -> Result<StoredFile, AppError> {
     let staff = actor.kind == UserKind::Staff;
-    let confined = (!staff).then(|| actor.client_id.unwrap_or(Uuid::nil()));
-    let row: Option<(String, String, String, bool)> = sqlx::query_as(
+    let seen = access::sees(actor, "t.client_id", "t.project_id");
+    let row: Option<(String, String, String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT a.file_name, a.content_type, a.storage_key, c.ai_enabled \
          FROM attachments a JOIN tickets t ON t.id = a.ticket_id JOIN clients c ON c.id = t.client_id \
-         WHERE a.id = $1 AND ($2::uuid IS NULL OR t.client_id = $2) \
-           AND ($3::bool OR a.message_id IS NULL OR EXISTS (SELECT 1 FROM ticket_messages m \
-                WHERE m.id = a.message_id AND m.ticket_id = a.ticket_id AND m.state = 'sent' AND m.visibility = 'public'))",
-    )
+         WHERE a.id = $1 AND {seen} \
+           AND ($2::bool OR a.message_id IS NULL OR EXISTS (SELECT 1 FROM ticket_messages m \
+                WHERE m.id = a.message_id AND m.ticket_id = a.ticket_id AND m.state = 'sent' AND m.visibility = 'public'))"
+    )))
     .bind(id)
-    .bind(confined)
     .bind(staff)
     .fetch_optional(db)
     .await?;

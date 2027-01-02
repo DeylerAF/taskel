@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::Permission,
         activity::{self, Entry},
         common::{Clearable, Page, UserKind},
         validation,
@@ -395,7 +396,7 @@ async fn record(
 
 /// Lists the webhooks, oldest first, one page. Administrators with a session only.
 pub async fn list(db: &PgPool, actor: &Actor, page: Page) -> Result<WebhookList, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM webhooks")
         .fetch_one(db)
         .await?;
@@ -420,7 +421,7 @@ pub async fn create(
     input: CreateWebhook,
     now: DateTime<Utc>,
 ) -> Result<CreatedWebhook, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let label = validation::connection_label(&input.label)?;
     let url = address(private_origins, &input.url)?;
     let events = event_names(&input.events)?;
@@ -485,7 +486,7 @@ pub async fn update(
     input: UpdateWebhook,
     now: DateTime<Utc>,
 ) -> Result<WebhookDto, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let label = input
         .label
         .as_deref()
@@ -570,7 +571,7 @@ pub async fn remove(
     id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let mut tx = db.begin().await?;
     let label: String = sqlx::query_scalar("DELETE FROM webhooks WHERE id = $1 RETURNING label")
         .bind(id)
@@ -602,7 +603,7 @@ pub async fn deliveries(
     id: Uuid,
     page: Page,
 ) -> Result<WebhookDeliveryList, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let mut conn = db.acquire().await?;
     find(&mut conn, id, false)
         .await?
@@ -632,7 +633,7 @@ pub async fn resend(
     delivery: Uuid,
     now: DateTime<Utc>,
 ) -> Result<WebhookDeliveryDto, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let mut tx = db.begin().await?;
     let state: DeliveryState = sqlx::query_scalar(
         "SELECT state FROM webhook_deliveries WHERE id = $1 AND webhook_id = $2 FOR NO KEY UPDATE",

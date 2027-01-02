@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::Permission,
         activity::{self, Changes, Entry},
         agents, attachments,
         common::{UserKind, Via},
@@ -419,13 +420,20 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage) -> Result<Uuid, A
 pub const NOT_PUBLISHER_MESSAGE: &str = "With a token, a public reply is a draft that a person sends. Only the agent that holds \
      this ticket publishes at once.";
 
-/// True when a staff caller may send a public reply to `ticket`, or send a draft of it (docs/agents.md). A person in a session
-/// may. An AI-facing call (a personal token, or MCP) may only when its account is an agent and the ticket is assigned to it.
+/// The refusal of a public reply sent at once by a person whose profile does not reply to clients.
+pub const NO_REPLY_MESSAGE: &str =
+    "Your profile does not reply to clients. Leave a draft, and somebody who does will send it.";
+
+/// True when a staff caller may send a public reply to `ticket`, or send a draft of it (docs/agents.md). The profile must allow
+/// replies to clients ([`Permission::TicketsReply`]). A person in a session then may. An AI-facing call (a personal token, or MCP) may only when its account is an agent and the ticket is assigned to it.
 pub async fn may_publish(
     conn: &mut PgConnection,
     actor: &Actor,
     ticket: &tickets::CurrentTicket,
 ) -> Result<bool, AppError> {
+    if !actor.can(Permission::TicketsReply) {
+        return Ok(false);
+    }
     if !tickets::ai_facing(actor) {
         return Ok(true);
     }
@@ -435,8 +443,8 @@ pub async fn may_publish(
 /// Posts a message to a ticket (`POST /tickets/{key}/messages`).
 ///
 /// A client user posts a public message, sent at once. A client message on a `waiting_client` or `resolved` ticket moves it to
-/// `in_progress`. A client cannot post on a `closed` or `rejected` ticket: `conflict`. Staff post an internal note or a public
-/// reply, sent at once, or a public draft. A public reply may offer a solution (docs/solutions.md): once it is sent, the ticket is
+/// `in_progress`. A client cannot post on a `closed` or `rejected` ticket: `conflict`. Whoever works tickets posts an internal note
+/// or a public draft, and a public reply sent at once when [`may_publish`] says so. A public reply may offer a solution (docs/solutions.md): once it is sent, the ticket is
 /// `waiting_client`, and on a closed or rejected ticket it is `conflict`. The first public reply sent by staff sets `first_response_at`. A message that is
 /// sent makes the ticket's `updated_at` move; an internal note and a draft do not, because a client can see that timestamp.
 pub async fn add(
@@ -449,6 +457,9 @@ pub async fn add(
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
     let staff = actor.kind == UserKind::Staff;
+    if staff {
+        actor.require(Permission::TicketsWork)?;
+    }
     if !staff && (input.visibility.is_some() || input.draft.is_some() || input.solution.is_some()) {
         return Err(AppError::Forbidden);
     }
@@ -468,7 +479,12 @@ pub async fn add(
             ));
         }
         if visibility == MessageVisibility::Public && !draft && !publishes {
-            return Err(AppError::field("draft", NOT_PUBLISHER_MESSAGE));
+            let refusal = if actor.can(Permission::TicketsReply) {
+                NOT_PUBLISHER_MESSAGE
+            } else {
+                NO_REPLY_MESSAGE
+            };
+            return Err(AppError::field("draft", refusal));
         }
         (visibility, draft)
     } else {
@@ -613,7 +629,7 @@ pub async fn add(
     Ok(answer)
 }
 
-/// Edits the text of a draft (`PATCH /tickets/{key}/messages/{id}`). Staff only. A message that is already sent is `conflict`.
+/// Edits the text of a draft (`PATCH /tickets/{key}/messages/{id}`). Whoever works tickets. A message that is already sent is `conflict`.
 /// Writing the draft leaves a client-visible timestamp alone, and writes no activity row, as the activity list has none
 /// for an edit.
 pub async fn edit_draft(
@@ -626,7 +642,7 @@ pub async fn edit_draft(
 ) -> Result<TicketMessageDto, AppError> {
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
-    actor.require_staff()?;
+    actor.require(Permission::TicketsWork)?;
     let state = state_of(&mut tx, ticket.id, message_id).await?;
     let body = validation::message_body(&input.body)?;
     // A draft is public, so a draft that an AI model writes names only this client's tickets and projects (security review).
@@ -647,7 +663,7 @@ pub async fn edit_draft(
     Ok(message)
 }
 
-/// Sends a draft (`POST /tickets/{key}/messages/{id}/send`). Staff only. A draft that offers a solution moves the ticket to
+/// Sends a draft (`POST /tickets/{key}/messages/{id}/send`). Whoever may publish ([`may_publish`]). A draft that offers a solution moves the ticket to
 /// `waiting_client`, as one sent at once does. It stamps `sent_by` and `sent_at`, and the first
 /// public reply sent by staff sets `first_response_at`. A message that is not a draft is `conflict`.
 pub async fn send_draft(
@@ -659,7 +675,7 @@ pub async fn send_draft(
 ) -> Result<TicketMessageDto, AppError> {
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
-    actor.require_staff()?;
+    actor.require(Permission::TicketsWork)?;
     if !may_publish(&mut tx, actor, &ticket).await? {
         return Err(AppError::Forbidden);
     }
@@ -701,7 +717,7 @@ pub async fn send_draft(
     Ok(message)
 }
 
-/// Discards a draft (`DELETE /tickets/{key}/messages/{id}`). Staff only. The attachments of the draft go with it: their rows are
+/// Discards a draft (`DELETE /tickets/{key}/messages/{id}`). Whoever works tickets. The attachments of the draft go with it: their rows are
 /// deleted first, because the foreign key would otherwise leave them on the ticket, where clients see them, and their files are
 /// removed after the commit (milestone M3-B). A message that is not a draft is `conflict`.
 pub async fn discard_draft(
@@ -714,7 +730,7 @@ pub async fn discard_draft(
 ) -> Result<(), AppError> {
     let mut tx = db.begin().await?;
     let ticket = tickets::lock_visible(&mut tx, actor, raw_key).await?;
-    actor.require_staff()?;
+    actor.require(Permission::TicketsWork)?;
     if state_of(&mut tx, ticket.id, message_id).await? != MessageState::Draft {
         return Err(AppError::Conflict(
             "Only a draft can be discarded.".to_owned(),

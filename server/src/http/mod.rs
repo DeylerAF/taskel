@@ -12,6 +12,7 @@ pub mod meta;
 pub mod model_connections;
 pub mod oauth;
 pub mod portal;
+pub mod profiles;
 pub mod projects;
 pub mod reports;
 pub mod tasks;
@@ -106,6 +107,11 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/v1/time-entries/{id}",
             patch(time::update).delete(time::delete),
+        )
+        .route("/v1/profiles", get(profiles::list).post(profiles::create))
+        .route(
+            "/v1/profiles/{id}",
+            patch(profiles::update).delete(profiles::delete),
         )
         .route("/v1/users", get(users::list).post(users::create))
         .route("/v1/users/{id}", get(users::read).patch(users::update))
