@@ -13,6 +13,7 @@ import { TicketThread } from '@/components/tickets/ticket-thread';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useMarkTicketRead, useStaffTicket } from '@/hooks/use-tickets';
 import { ApiError } from '@/lib/api/client';
 import { errorMessageKey } from '@/lib/api/errors';
@@ -20,6 +21,7 @@ import { useCurrentUser } from '@/lib/auth/auth-provider';
 import { formatDateTime } from '@/lib/format';
 import { type MessageKey, useI18n, useT } from '@/lib/i18n/i18n-provider';
 import { TICKET_KIND_LABEL_KEYS, TICKET_PRIORITY_LABEL_KEYS } from '@/lib/labels';
+import { ticketDocumentTitle } from '@/lib/tickets';
 
 /** The frame of a ticket page for staff: a link back to the inbox, then the content. */
 export function StaffTicketFrame({ children }: { children: ReactNode }) {
@@ -51,6 +53,7 @@ export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
   const query = useStaffTicket(ticketKey);
   const { mutate: markRead } = useMarkTicketRead();
   const ticket = query.data;
+  useDocumentTitle(ticket ? ticketDocumentTitle(ticket) : null);
   const unread = ticket?.unread ?? false;
   const [editing, setEditing] = useState(false);
 
