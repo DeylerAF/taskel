@@ -1,6 +1,6 @@
 //! Tasks and their comments (milestone M2: data model, rules and API). A task belongs to a project and has the key
-//! `<project key>-<number>`, numbered from the project's own counter. Staff only: admins and members create and edit tasks
-//! and comments, and a client user gets `forbidden`. An archived project takes no new task. Each change writes its
+//! `<project key>-<number>`, numbered from the project's own counter. Staff only, each in the projects of its scope: whoever works
+//! tasks creates and edits them and comments, and a client user gets `forbidden`. An archived project takes no new task. Each change writes its
 //! activity row in the same transaction. The HTTP handlers in `http::tasks` are thin adapters over these functions.
 
 use std::fmt;
@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         activity::{self, Changes, Entry, logged_text},
         common::{Clearable, Page, search_pattern},
         projects, tickets, time, validation,
@@ -426,7 +427,7 @@ pub struct TaskRef {
 /// the rule of milestone M2 (Duration), the same expression the time entries use (`time::ENTRY_MINUTES_SQL`): each
 /// finished, not deleted time entry counts its length in whole minutes, floored and at least 1. Every task query starts
 /// with it, so the rows always convert the same way.
-fn task_select() -> String {
+fn task_select(actor: &Actor) -> String {
     format!(
         "SELECT t.id, p.key AS project_key, p.name AS project_name, t.number, t.title, t.status, \
          t.priority, t.kind, t.assignee_id, a.name AS assignee_name, t.reporter_id, r.name AS reporter_name, \
@@ -436,21 +437,23 @@ fn task_select() -> String {
             WHERE te.task_id = t.id AND te.deleted_at IS NULL AND te.ended_at IS NOT NULL) AS logged_minutes, \
          t.due_date, t.completed_at, t.created_at, t.updated_at, \
          CASE WHEN tk.number IS NULL THEN NULL ELSE 'TK-' || tk.number::text END AS ticket_key, \
-         tc.ai_enabled AS ticket_ai_enabled \
+         tc.ai_enabled AS ticket_ai_enabled, \
+         tk.id IS NOT NULL AND {ticket_seen} AS ticket_seen \
          FROM tasks t \
          JOIN projects p ON p.id = t.project_id \
          LEFT JOIN users a ON a.id = t.assignee_id \
          LEFT JOIN users r ON r.id = t.reporter_id \
          LEFT JOIN tickets tk ON tk.id = t.ticket_id \
          LEFT JOIN clients tc ON tc.id = tk.client_id",
-        minutes = time::ENTRY_MINUTES_SQL
+        minutes = time::ENTRY_MINUTES_SQL,
+        ticket_seen = access::sees(actor, "tk.client_id", "tk.project_id")
     )
 }
 
 /// `task_select()` followed by `tail`. Both parts are constants of this module, or a fragment that [`TaskSort::order_by`]
 /// chose from its whitelist, so the statement contains no client text.
-fn task_query(tail: &str) -> AssertSqlSafe<String> {
-    AssertSqlSafe(format!("{} {tail}", task_select()))
+fn task_query(actor: &Actor, tail: &str) -> AssertSqlSafe<String> {
+    AssertSqlSafe(format!("{} {tail}", task_select(actor)))
 }
 
 /// The WHERE of the task list, with one bind per filter (`$1` to `$9`). Each filter is optional: a NULL or an empty bind
@@ -483,6 +486,8 @@ struct TaskRow {
     /// The AI consent of the client of the linked ticket (`None` without a ticket). It decides the ticket key of an AI-facing
     /// caller and is never part of the answer.
     ticket_ai_enabled: Option<bool>,
+    /// True when the linked ticket is inside the caller's scope.
+    ticket_seen: bool,
     estimate_minutes: Option<i32>,
     logged_minutes: i64,
     due_date: Option<NaiveDate>,
@@ -492,11 +497,12 @@ struct TaskRow {
 }
 
 impl TaskRow {
-    /// The task as `actor` may see it. An AI-facing caller (`tickets::ai_facing`) gets a `null` ticket key when the linked
+    /// The task as `actor` may see it. A linked ticket outside the caller's scope gives a `null` key. An AI-facing caller (`tickets::ai_facing`) gets a `null` ticket key when the linked
     /// ticket's client has no AI consent: the key would name a ticket the caller may not read (milestone M6-0S, item 7). A session
     /// still sees the key, and so does an AI-facing caller whose client gave its consent.
     fn into_dto(self, actor: &Actor) -> TaskDto {
         let ticket_key = match self.ticket_ai_enabled {
+            _ if !self.ticket_seen => None,
             Some(false) if tickets::ai_facing(actor) => None,
             _ => self.ticket_key,
         };
@@ -529,6 +535,8 @@ impl TaskRow {
 #[derive(sqlx::FromRow)]
 struct CurrentTask {
     id: Uuid,
+    project_id: Uuid,
+    client_id: Option<Uuid>,
     title: String,
     description: String,
     status: TaskStatus,
@@ -540,11 +548,21 @@ struct CurrentTask {
     completed_at: Option<DateTime<Utc>>,
 }
 
-/// The id of the task with `key`. `None` when no task has it.
-pub async fn find_id(conn: &mut PgConnection, key: &TaskKey) -> Result<Option<Uuid>, AppError> {
-    Ok(sqlx::query_scalar(
-        "SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.key = $1 AND t.number = $2",
-    )
+/// The SQL condition of the tasks that `actor` sees: the ones of the projects `p` of its scope.
+fn seen(actor: &Actor) -> String {
+    access::sees(actor, "p.client_id", "p.id")
+}
+
+/// The id of the task with `key`. `None` when no task has it, or when `actor` does not see it.
+pub async fn find_id(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    key: &TaskKey,
+) -> Result<Option<Uuid>, AppError> {
+    Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.key = $1 AND t.number = $2 AND {}",
+        seen(actor)
+    )))
     .bind(&key.project)
     .bind(key.number)
     .fetch_optional(conn)
@@ -569,20 +587,23 @@ async fn find_dto(
     actor: &Actor,
     id: Uuid,
 ) -> Result<Option<TaskDto>, AppError> {
-    Ok(sqlx::query_as::<_, TaskRow>(task_query("WHERE t.id = $1"))
-        .bind(id)
-        .fetch_optional(conn)
-        .await?
-        .map(|row| row.into_dto(actor)))
+    Ok(
+        sqlx::query_as::<_, TaskRow>(task_query(actor, "WHERE t.id = $1"))
+            .bind(id)
+            .fetch_optional(conn)
+            .await?
+            .map(|row| row.into_dto(actor)),
+    )
 }
 
-/// Reads one task with its description, comments and time summary. `None` when it does not exist.
+/// Reads one task with its description, comments and time summary. `None` when it does not exist or `actor` does not see it.
 async fn detail(
     conn: &mut PgConnection,
     actor: &Actor,
     key: &TaskKey,
 ) -> Result<Option<TaskDetailDto>, AppError> {
-    let Some(row) = sqlx::query_as::<_, TaskRow>(task_query("WHERE p.key = $1 AND t.number = $2"))
+    let tail = format!("WHERE p.key = $1 AND t.number = $2 AND {}", seen(actor));
+    let Some(row) = sqlx::query_as::<_, TaskRow>(task_query(actor, &tail))
         .bind(&key.project)
         .bind(key.number)
         .fetch_optional(&mut *conn)
@@ -645,19 +666,21 @@ async fn detail(
     }))
 }
 
-/// The assignee of a task must be an active staff member.
-pub async fn ensure_assignable(conn: &mut PgConnection, user_id: Uuid) -> Result<(), AppError> {
-    let assignable: Option<bool> =
-        sqlx::query_scalar("SELECT kind = 'staff' AND is_active FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(conn)
-            .await?;
-    if assignable == Some(true) {
+/// The assignee of a task or a ticket of `client_id` in `project_id` must be an active staff member who sees it and may work on it,
+/// which `permission` says.
+pub async fn ensure_assignable(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    permission: Permission,
+    client_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    if access::can_work(conn, user_id, permission, client_id, project_id).await? {
         Ok(())
     } else {
         Err(AppError::field(
             "assignee_id",
-            "Choose an active team member.",
+            "Choose an active team member who sees this and works on it.",
         ))
     }
 }
@@ -674,19 +697,27 @@ pub async fn insert(
     reporter_id: Option<Uuid>,
     now: DateTime<Utc>,
 ) -> Result<TaskRef, AppError> {
-    let (project_id, archived): (Uuid, bool) =
-        sqlx::query_as("SELECT id, is_archived FROM projects WHERE key = $1 FOR NO KEY UPDATE")
-            .bind(project_key)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or_else(|| AppError::field("project", "Choose an existing project."))?;
+    let (project_id, client_id, archived): (Uuid, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT id, client_id, is_archived FROM projects WHERE key = $1 FOR NO KEY UPDATE",
+    )
+    .bind(project_key)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| AppError::field("project", "Choose an existing project."))?;
     if archived {
         return Err(AppError::Conflict(
             "This project is archived, so it takes no new tasks.".to_owned(),
         ));
     }
     if let Some(assignee) = new.assignee_id {
-        ensure_assignable(&mut *conn, assignee).await?;
+        ensure_assignable(
+            &mut *conn,
+            assignee,
+            Permission::TasksWork,
+            client_id,
+            Some(project_id),
+        )
+        .await?;
     }
     let number: i32 = sqlx::query_scalar(
         "UPDATE projects SET next_task_number = next_task_number + 1 WHERE id = $1 \
@@ -752,7 +783,7 @@ pub async fn insert_comment(
     Ok(id)
 }
 
-/// Lists tasks, one page at a time. Staff only: a client user gets `forbidden`. A `me` assignee is the caller.
+/// Lists the tasks of the caller's scope, one page at a time. Staff only: a client user gets `forbidden`. A `me` assignee is the caller.
 pub async fn list(
     db: &PgPool,
     actor: &Actor,
@@ -779,7 +810,9 @@ pub async fn list(
     let search = search_pattern(filter.q.as_deref())?;
 
     let count_sql = format!(
-        "SELECT count(*) FROM tasks t JOIN projects p ON p.id = t.project_id WHERE {TASK_FILTERS}"
+        "SELECT count(*) FROM tasks t JOIN projects p ON p.id = t.project_id \
+         WHERE {TASK_FILTERS} AND {seen}",
+        seen = seen(actor)
     );
     let total: i64 = sqlx::query_scalar(AssertSqlSafe(count_sql))
         .bind(project.as_deref())
@@ -795,10 +828,11 @@ pub async fn list(
         .await?;
 
     let tail = format!(
-        "WHERE {TASK_FILTERS} ORDER BY {} LIMIT $10 OFFSET $11",
+        "WHERE {TASK_FILTERS} AND {} ORDER BY {} LIMIT $10 OFFSET $11",
+        seen(actor),
         filter.sort.order_by()
     );
-    let rows = sqlx::query_as::<_, TaskRow>(task_query(&tail))
+    let rows = sqlx::query_as::<_, TaskRow>(task_query(actor, &tail))
         .bind(project.as_deref())
         .bind(statuses)
         .bind(assignee_id)
@@ -824,7 +858,7 @@ fn normalise_filter_project(raw: &str) -> Result<String, AppError> {
         .map_err(|_| AppError::field("project", "Use a project key such as WEB."))
 }
 
-/// Reads one task with its description, comments and time. Staff only; an unknown key is `not_found`.
+/// Reads one task with its description, comments and time. Staff only; an unknown key, or one outside the caller's scope, is `not_found`.
 pub async fn read(db: &PgPool, actor: &Actor, raw_key: &str) -> Result<TaskDetailDto, AppError> {
     actor.require_staff()?;
     let key = TaskKey::parse(raw_key).ok_or(AppError::NotFound)?;
@@ -834,14 +868,14 @@ pub async fn read(db: &PgPool, actor: &Actor, raw_key: &str) -> Result<TaskDetai
         .ok_or(AppError::NotFound)
 }
 
-/// Creates a task. Admins and members. The status is `todo`, the priority `medium` and the kind `task`, unless given.
+/// Creates a task in a project of the caller's scope. Whoever works tasks. The status is `todo`, the priority `medium` and the kind `task`, unless given.
 pub async fn create(
     db: &PgPool,
     actor: &Actor,
     input: CreateTask,
     now: DateTime<Utc>,
 ) -> Result<TaskDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::TasksWork)?;
     let project = projects::normalise_key(&input.project)
         .map_err(|_| AppError::field("project", "Choose an existing project."))?;
     let new = NewTask {
@@ -860,6 +894,7 @@ pub async fn create(
     };
 
     let mut tx = db.begin().await?;
+    projects::ensure_named(&mut tx, actor, &project).await?;
     let task = insert(&mut tx, &project, &new, Some(actor.user_id), now).await?;
     activity::record(
         &mut tx,
@@ -882,8 +917,8 @@ pub async fn create(
     Ok(dto)
 }
 
-/// Edits a task: any field but its project. Admins and members. Status moves freely; entering `done` sets `completed_at`
-/// and leaving it clears it. An assignee must be an active staff member. Only the fields that really change are written,
+/// Edits a task: any field but its project. Whoever works tasks. Status moves freely; entering `done` sets `completed_at`
+/// and leaving it clears it. A new assignee must be able to work on it. Only the fields that really change are written,
 /// and `task.updated` records each one with its old and new value. An archived project does not block the edit.
 pub async fn update(
     db: &PgPool,
@@ -892,7 +927,7 @@ pub async fn update(
     input: UpdateTask,
     now: DateTime<Utc>,
 ) -> Result<TaskDetailDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::TasksWork)?;
     let key = TaskKey::parse(raw_key).ok_or(AppError::NotFound)?;
     let title = input
         .title
@@ -907,13 +942,14 @@ pub async fn update(
 
     let mut tx = db.begin().await?;
     // The task row is locked before it is read, so two edits cannot overwrite each other.
-    let current = sqlx::query_as::<_, CurrentTask>(
-        "SELECT t.id, t.title, t.description, t.status, t.priority, t.kind, t.assignee_id, t.estimate_minutes, \
+    let current = sqlx::query_as::<_, CurrentTask>(AssertSqlSafe(format!(
+        "SELECT t.id, t.project_id, p.client_id, t.title, t.description, t.status, t.priority, t.kind, t.assignee_id, t.estimate_minutes, \
                 t.due_date, t.completed_at \
          FROM tasks t JOIN projects p ON p.id = t.project_id \
-         WHERE p.key = $1 AND t.number = $2 \
+         WHERE p.key = $1 AND t.number = $2 AND {} \
          FOR NO KEY UPDATE OF t",
-    )
+        seen(actor)
+    )))
     .bind(&key.project)
     .bind(key.number)
     .fetch_optional(&mut *tx)
@@ -942,7 +978,14 @@ pub async fn update(
     if next_assignee != current.assignee_id
         && let Some(assignee) = next_assignee
     {
-        ensure_assignable(&mut tx, assignee).await?;
+        ensure_assignable(
+            &mut tx,
+            assignee,
+            Permission::TasksWork,
+            current.client_id,
+            Some(current.project_id),
+        )
+        .await?;
     }
 
     let mut changes = Changes::default();
@@ -1038,7 +1081,9 @@ pub async fn comments(
     actor.require_staff()?;
     let key = TaskKey::parse(raw_key).ok_or(AppError::NotFound)?;
     let mut conn = db.acquire().await?;
-    let task_id = find_id(&mut conn, &key).await?.ok_or(AppError::NotFound)?;
+    let task_id = find_id(&mut conn, actor, &key)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let limit = validation::thread_page_size(limit)?;
     let before = match before {
         Some(comment) => Some(position_of_comment(&mut conn, task_id, comment).await?),
@@ -1088,7 +1133,7 @@ async fn position_of_comment(
     Ok((at.ok_or(AppError::NotFound)?, comment_id))
 }
 
-/// Adds a comment to a task. Admins and members. The body is trimmed and must hold 1 to 20 000 characters.
+/// Adds a comment to a task. Whoever works tasks. The body is trimmed and must hold 1 to 20 000 characters.
 pub async fn comment(
     db: &PgPool,
     actor: &Actor,
@@ -1096,12 +1141,14 @@ pub async fn comment(
     input: CreateTaskComment,
     now: DateTime<Utc>,
 ) -> Result<TaskCommentDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::TasksWork)?;
     let key = TaskKey::parse(raw_key).ok_or(AppError::NotFound)?;
     let body = validation::comment_body(&input.body)?;
 
     let mut tx = db.begin().await?;
-    let task_id = find_id(&mut tx, &key).await?.ok_or(AppError::NotFound)?;
+    let task_id = find_id(&mut tx, actor, &key)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let comment_id = insert_comment(&mut tx, task_id, Some(actor.user_id), &body, now).await?;
     activity::record(
         &mut tx,

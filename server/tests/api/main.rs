@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod access;
 mod activity;
 mod agents;
 mod assistant_chat;

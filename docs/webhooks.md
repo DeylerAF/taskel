@@ -69,7 +69,7 @@ attempt. To call an application on a private network, or one without TLS, the op
 
 ## API
 
-For administrators with a session; everybody else, personal tokens included, gets `forbidden`.
+For `integrations_manage` with a session (`docs/permissions.md`); everybody else, personal tokens included, gets `forbidden`.
 
 | Method and path | Does |
 |---|---|

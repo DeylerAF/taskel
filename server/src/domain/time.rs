@@ -18,8 +18,9 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         activity::{self, Changes, Entry, logged_text},
-        common::{Page, UserRole},
+        common::Page,
         projects,
         tasks::TaskKey,
         users, validation,
@@ -313,15 +314,22 @@ fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp_micros(at.timestamp_micros()).unwrap_or(at)
 }
 
-/// The id of the task `key`, and whether its project is archived. `None` when no task has the key.
+/// The SQL condition of the entries that `actor` sees: the ones of the projects `p` of its scope, its own entries included.
+fn seen(actor: &Actor) -> String {
+    access::sees(actor, "p.client_id", "p.id")
+}
+
+/// The id of the task `key`, and whether its project is archived. `None` when no task that `actor` sees has the key.
 async fn find_task(
     conn: &mut PgConnection,
+    actor: &Actor,
     key: &TaskKey,
 ) -> Result<Option<(Uuid, bool)>, AppError> {
-    Ok(sqlx::query_as::<_, (Uuid, bool)>(
+    Ok(sqlx::query_as::<_, (Uuid, bool)>(AssertSqlSafe(format!(
         "SELECT t.id, p.is_archived FROM tasks t JOIN projects p ON p.id = t.project_id \
-         WHERE p.key = $1 AND t.number = $2",
-    )
+         WHERE p.key = $1 AND t.number = $2 AND {}",
+        seen(actor)
+    )))
     .bind(&key.project)
     .bind(key.number)
     .fetch_optional(conn)
@@ -330,15 +338,17 @@ async fn find_task(
 
 /// The id of the task `key` and whether its project is archived, read under the row lock of the project: the lock that
 /// archiving takes (`projects::update`). A time write that reads the flag and then writes waits for an archiving that is
-/// under way, and then sees its result. `None` when no task has the key.
+/// under way, and then sees its result. `None` when no task that `actor` sees has the key.
 async fn find_task_locked(
     conn: &mut PgConnection,
+    actor: &Actor,
     key: &TaskKey,
 ) -> Result<Option<(Uuid, bool)>, AppError> {
-    Ok(sqlx::query_as::<_, (Uuid, bool)>(
+    Ok(sqlx::query_as::<_, (Uuid, bool)>(AssertSqlSafe(format!(
         "SELECT t.id, p.is_archived FROM tasks t JOIN projects p ON p.id = t.project_id \
-         WHERE p.key = $1 AND t.number = $2 FOR NO KEY UPDATE OF p",
-    )
+         WHERE p.key = $1 AND t.number = $2 AND {} FOR NO KEY UPDATE OF p",
+        seen(actor)
+    )))
     .bind(&key.project)
     .bind(key.number)
     .fetch_optional(conn)
@@ -346,8 +356,12 @@ async fn find_task_locked(
 }
 
 /// The task that new time is written on. It must exist, and its project must not be archived.
-async fn task_taking_time(conn: &mut PgConnection, key: &TaskKey) -> Result<Uuid, AppError> {
-    let (id, archived) = find_task_locked(conn, key)
+async fn task_taking_time(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    key: &TaskKey,
+) -> Result<Uuid, AppError> {
+    let (id, archived) = find_task_locked(conn, actor, key)
         .await?
         .ok_or_else(|| AppError::field("task", CHOOSE_TASK_MESSAGE))?;
     if archived {
@@ -357,27 +371,37 @@ async fn task_taking_time(conn: &mut PgConnection, key: &TaskKey) -> Result<Uuid
     }
 }
 
-/// The new entry's person must be an active staff member.
-async fn ensure_active_staff(conn: &mut PgConnection, user_id: Uuid) -> Result<(), AppError> {
-    let staff: Option<bool> =
-        sqlx::query_scalar("SELECT kind = 'staff' AND is_active FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(conn)
-            .await?;
-    if staff == Some(true) {
+/// The new entry's person must be an active staff member who sees the task, so that the entry is in their own timesheet.
+async fn ensure_sees_task(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    task_id: Uuid,
+) -> Result<(), AppError> {
+    let sees: Option<bool> = sqlx::query_scalar(
+        "SELECT u.is_active AND staff_sees(u.id, p.client_id, p.id) \
+         FROM users u, tasks t JOIN projects p ON p.id = t.project_id WHERE u.id = $1 AND t.id = $2",
+    )
+    .bind(user_id)
+    .bind(task_id)
+    .fetch_optional(conn)
+    .await?;
+    if sees == Some(true) {
         Ok(())
     } else {
-        Err(AppError::field("user_id", "Choose an active team member."))
+        Err(AppError::field(
+            "user_id",
+            "Choose an active team member who sees this task.",
+        ))
     }
 }
 
-/// An admin may change any entry. A member may change only their own.
+/// Whoever works tasks writes their own time. Another person's time needs [`Permission::TimeManage`].
 fn ensure_may_change(actor: &Actor, owner: Uuid) -> Result<(), AppError> {
-    if owner == actor.user_id || actor.role == UserRole::Admin {
-        Ok(())
+    actor.require(if owner == actor.user_id {
+        Permission::TasksWork
     } else {
-        Err(AppError::Forbidden)
-    }
+        Permission::TimeManage
+    })
 }
 
 /// A running timer takes no new date, start time or minutes: its time is set by stopping it.
@@ -466,12 +490,18 @@ async fn running_locked(
     .await?)
 }
 
-/// Locks an entry that is not deleted. `None` when the entry does not exist or is deleted.
-async fn lock_entry(conn: &mut PgConnection, id: Uuid) -> Result<Option<LockedEntry>, AppError> {
-    Ok(sqlx::query_as::<_, LockedEntry>(
+/// Locks an entry that is not deleted. `None` when the entry does not exist, is deleted or is outside what `actor` sees.
+async fn lock_entry(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    id: Uuid,
+) -> Result<Option<LockedEntry>, AppError> {
+    Ok(sqlx::query_as::<_, LockedEntry>(AssertSqlSafe(format!(
         "SELECT te.task_id, te.user_id, te.started_at, te.work_date, te.timezone \
-         FROM time_entries te WHERE te.id = $1 AND te.deleted_at IS NULL FOR NO KEY UPDATE",
-    )
+         FROM time_entries te JOIN tasks t ON t.id = te.task_id JOIN projects p ON p.id = t.project_id \
+         WHERE te.id = $1 AND te.deleted_at IS NULL AND {} FOR NO KEY UPDATE OF te",
+        seen(actor)
+    )))
     .bind(id)
     .fetch_optional(conn)
     .await?)
@@ -545,7 +575,7 @@ pub async fn start(
     input: StartTimer,
     now: DateTime<Utc>,
 ) -> Result<TimeEntryDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::TasksWork)?;
     let key = body_task_key(&input.task)?;
     let note = validation::entry_note(input.note.as_deref().unwrap_or(""))?;
     let stop_running = input.stop_running.unwrap_or(false);
@@ -553,7 +583,7 @@ pub async fn start(
     let mut tx = db.begin().await?;
     // The row of the person is locked first, so two starts of one person run one after the other.
     users::lock_row(&mut tx, actor.user_id).await?;
-    let task_id = task_taking_time(&mut tx, &key).await?;
+    let task_id = task_taking_time(&mut tx, actor, &key).await?;
     if let Some(running) = running_locked(&mut tx, actor.user_id).await? {
         if !stop_running {
             return Err(AppError::Conflict(format!(
@@ -597,33 +627,48 @@ pub async fn start(
     Ok(entry)
 }
 
-/// The caller's running timer, or `None` when none runs.
+/// The caller's running timer, or `None` when none runs. It shows wherever it runs, so that a person whose access changed can stop it.
 pub async fn current(db: &PgPool, actor: &Actor) -> Result<Option<TimeEntryDto>, AppError> {
     actor.require_staff()?;
     let mut conn = db.acquire().await?;
     running_of(&mut conn, actor.user_id).await
 }
 
-/// The owner of a time entry. Staff only, and every staff member may ask, because everyone reads every entry. An entry that
-/// does not exist, or is deleted, is `not_found`. The MCP tools ask this before they change or delete an entry, so that a
+/// The owner of a time entry of the caller's scope. Staff only. An entry that does not exist, is deleted or is outside the scope is
+/// `not_found`, and another person's needs the permission to read everybody's time. The MCP tools ask this before they change or delete an entry, so that a
 /// change of another person's entry is confirmed first.
 pub async fn owner_of(db: &PgPool, actor: &Actor, raw_id: &str) -> Result<EntryOwner, AppError> {
     actor.require_staff()?;
     let id = entry_id(raw_id)?;
-    sqlx::query_as::<_, EntryOwner>(
+    let owner = sqlx::query_as::<_, EntryOwner>(AssertSqlSafe(format!(
         "SELECT te.user_id, u.name AS user_name FROM time_entries te JOIN users u ON u.id = te.user_id \
-         WHERE te.id = $1 AND te.deleted_at IS NULL",
-    )
+         JOIN tasks t ON t.id = te.task_id JOIN projects p ON p.id = t.project_id \
+         WHERE te.id = $1 AND te.deleted_at IS NULL AND {}",
+        seen(actor)
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
-    .ok_or(AppError::NotFound)
+    .ok_or(AppError::NotFound)?;
+    if owner.user_id != actor.user_id {
+        ensure_reads_everybody(actor)?;
+    }
+    Ok(owner)
 }
 
-/// The confirmation that the MCP changes of a time entry need when the entry belongs to someone else (milestone M3-0). An
-/// administrator's change or delete of another person's entry is refused, with a validation error on `confirm_other_user`
-/// that names the owner, unless the call sends `confirmed` as true. A member's own entry needs no confirmation, and a member
-/// who asks for another person's entry is left to the change itself, which answers `forbidden` whatever the call says. The
+/// The time of other people is read by whoever reads the reports, and by whoever corrects it.
+fn ensure_reads_everybody(actor: &Actor) -> Result<(), AppError> {
+    if actor.can(Permission::ReportsView) || actor.can(Permission::TimeManage) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// The confirmation that the MCP changes of a time entry need when the entry belongs to someone else (milestone M3-0). A change or
+/// delete of another person's entry, by somebody who may make it, is refused, with a validation error on `confirm_other_user`
+/// that names the owner, unless the call sends `confirmed` as true. One's own entry needs no confirmation, and somebody
+/// who may not change it and asks for another person's entry is left to the change itself, which answers `forbidden` whatever the call says. The
 /// owner comes from [`owner_of`], so an entry that does not exist is `not_found`.
 pub async fn ensure_other_owner_confirmed(
     db: &PgPool,
@@ -632,7 +677,10 @@ pub async fn ensure_other_owner_confirmed(
     confirmed: Option<bool>,
 ) -> Result<(), AppError> {
     let owner = owner_of(db, actor, raw_id).await?;
-    if owner.user_id == actor.user_id || confirmed == Some(true) || actor.role != UserRole::Admin {
+    if owner.user_id == actor.user_id
+        || confirmed == Some(true)
+        || !actor.can(Permission::TimeManage)
+    {
         return Ok(());
     }
     Err(AppError::field(
@@ -669,14 +717,15 @@ pub async fn stop(
 }
 
 /// Writes a finished entry of `minutes` on `date`, starting at `start_time` (09:00 when not given), in the zone of the
-/// person it is for. That is the caller, unless an admin names another team member. The work date is `date` itself.
+/// person it is for. That is the caller, unless somebody who corrects everybody's time names another team member. The work date is `date` itself.
 pub async fn log(
     db: &PgPool,
     actor: &Actor,
     input: CreateTimeEntry,
     now: DateTime<Utc>,
 ) -> Result<TimeEntryDto, AppError> {
-    actor.require_staff()?;
+    let owner = input.user_id.unwrap_or(actor.user_id);
+    ensure_may_change(actor, owner)?;
     let key = body_task_key(&input.task)?;
     let minutes = validation::entry_minutes(input.minutes)?;
     let start = match input.start_time.as_deref() {
@@ -684,17 +733,13 @@ pub async fn log(
         None => default_start(),
     };
     let note = validation::entry_note(input.note.as_deref().unwrap_or(""))?;
-    let owner = input.user_id.unwrap_or(actor.user_id);
-    if owner != actor.user_id {
-        actor.require_admin()?;
-    }
     ensure_work_date(input.date)?;
 
     let mut tx = db.begin().await?;
+    let task_id = task_taking_time(&mut tx, actor, &key).await?;
     if owner != actor.user_id {
-        ensure_active_staff(&mut tx, owner).await?;
+        ensure_sees_task(&mut tx, owner, task_id).await?;
     }
-    let task_id = task_taking_time(&mut tx, &key).await?;
     let zone = zone_of(&mut tx, owner).await?;
     let field = if input.start_time.is_some() {
         "start_time"
@@ -736,7 +781,7 @@ pub async fn log(
 }
 
 /// Lists time entries, newest work date first, one page at a time, with the number of entries that match and the minutes
-/// of the finished ones. Staff only: everyone reads every entry.
+/// of the finished ones. Staff only, in the caller's scope. The entries of other people need the permission to read them.
 pub async fn list(
     db: &PgPool,
     actor: &Actor,
@@ -748,6 +793,11 @@ pub async fn list(
         && to < from
     {
         return Err(AppError::field("to", "Use a date on or after from."));
+    }
+    if !matches!(filter.owner, OwnerFilter::Me)
+        && !matches!(filter.owner, OwnerFilter::User(id) if id == actor.user_id)
+    {
+        ensure_reads_everybody(actor)?;
     }
     let owner = match filter.owner {
         OwnerFilter::Me => Some(actor.user_id),
@@ -765,7 +815,7 @@ pub async fn list(
             let key =
                 TaskKey::parse(raw).ok_or_else(|| AppError::field("task", TASK_KEY_MESSAGE))?;
             let mut conn = db.acquire().await?;
-            match find_task(&mut conn, &key).await? {
+            match find_task(&mut conn, actor, &key).await? {
                 Some((id, _)) => Some(id),
                 None => {
                     return Ok(TimeEntryList {
@@ -782,7 +832,8 @@ pub async fn list(
         "SELECT count(*)::bigint, \
                 COALESCE(SUM(CASE WHEN te.ended_at IS NULL THEN 0 ELSE {ENTRY_MINUTES_SQL} END), 0)::bigint \
          FROM time_entries te JOIN tasks t ON t.id = te.task_id JOIN projects p ON p.id = t.project_id \
-         WHERE {ENTRY_FILTERS}"
+         WHERE {ENTRY_FILTERS} AND {seen}",
+        seen = seen(actor)
     );
     let (total, total_minutes): (i64, i64) = sqlx::query_as(AssertSqlSafe(totals_sql))
         .bind(owner)
@@ -794,7 +845,8 @@ pub async fn list(
         .await?;
 
     let tail = format!(
-        "WHERE {ENTRY_FILTERS} ORDER BY te.work_date DESC, te.started_at DESC, te.id DESC LIMIT $6 OFFSET $7"
+        "WHERE {ENTRY_FILTERS} AND {seen} ORDER BY te.work_date DESC, te.started_at DESC, te.id DESC LIMIT $6 OFFSET $7",
+        seen = seen(actor)
     );
     let items = sqlx::query_as::<_, TimeEntryDto>(entry_query(&tail))
         .bind(owner)
@@ -819,7 +871,7 @@ fn normalise_filter_project(raw: &str) -> Result<String, AppError> {
         .map_err(|_| AppError::field("project", "Use a project key such as WEB."))
 }
 
-/// Changes an entry. An admin may change any entry, a member only their own. The fields that are sent change; the rest
+/// Changes an entry of the caller's scope: one's own, or anybody's with [`Permission::TimeManage`]. The fields that are sent change; the rest
 /// keep their value. A new date takes the zone of the person as it is now, so the entry counts for that day in that zone.
 /// A new start time keeps the zone of the entry. Without a new start time, a new date keeps the time the entry showed in its
 /// own zone. The end moves with the start, or with the minutes, and keeps the whole-minute length. A running timer takes only
@@ -839,7 +891,9 @@ pub async fn update(
     }
 
     let mut tx = db.begin().await?;
-    let locked = lock_entry(&mut tx, id).await?.ok_or(AppError::NotFound)?;
+    let locked = lock_entry(&mut tx, actor, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
     ensure_may_change(actor, locked.user_id)?;
     let before = find_dto(&mut tx, id).await?.ok_or(AppError::NotFound)?;
 
@@ -862,11 +916,14 @@ pub async fn update(
     let task_id = match task {
         None => locked.task_id,
         Some(key) => {
-            let (found, archived) = find_task_locked(&mut tx, &key)
+            let (found, archived) = find_task_locked(&mut tx, actor, &key)
                 .await?
                 .ok_or_else(|| AppError::field("task", CHOOSE_TASK_MESSAGE))?;
             if archived && key.to_string() != before.task_key {
                 return Err(AppError::Conflict(ARCHIVED_MESSAGE.to_owned()));
+            }
+            if found != locked.task_id && locked.user_id != actor.user_id {
+                ensure_sees_task(&mut tx, locked.user_id, found).await?;
             }
             found
         }
@@ -972,8 +1029,8 @@ fn record_change<T: PartialEq + Serialize>(
     }
 }
 
-/// Deletes an entry. It is a soft delete: the entry leaves every list and total, and its rows stay in the activity log. An
-/// admin may delete any entry, a member only their own. Deleting a running timer discards it.
+/// Deletes an entry. It is a soft delete: the entry leaves every list and total, and its rows stay in the activity log. The
+/// rules of a change apply. Deleting a running timer discards it.
 pub async fn delete(
     db: &PgPool,
     actor: &Actor,
@@ -983,7 +1040,9 @@ pub async fn delete(
     actor.require_staff()?;
     let id = entry_id(raw_id)?;
     let mut tx = db.begin().await?;
-    let locked = lock_entry(&mut tx, id).await?.ok_or(AppError::NotFound)?;
+    let locked = lock_entry(&mut tx, actor, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
     ensure_may_change(actor, locked.user_id)?;
     let entry = find_dto(&mut tx, id).await?.ok_or(AppError::NotFound)?;
     sqlx::query("UPDATE time_entries SET deleted_at = $2, updated_at = $2 WHERE id = $1")

@@ -9,7 +9,7 @@ holds, and people see it named as an agent. Migration 0016; the rules are in `se
 - A **member** with no password: it never signs in and gets no invitation or reset link. It acts only with the personal token an
   administrator gives it, so every call it makes is AI-facing and keeps the AI consent of the clients (a client without it is
   `conflict`, as for any token).
-- It may do what a member does: tickets, tasks, time, projects, through REST and `/mcp`.
+- It may do what the `member` profile allows (`docs/permissions.md`): tickets, tasks, time, projects, through REST and `/mcp`.
 - Its address is `agent-<id>@agents.invalid`. `.invalid` is reserved (RFC 2606), so no mail reaches it and no person holds it.
 - People see it named as one: `UserDto.agent` holds its autonomy, and a message carries `author_is_agent`, staff and client views
   alike. The portal shows the badge "Agente IA"; the staff screens show "Agente" beside the name and in the assignee choice.
@@ -18,7 +18,8 @@ holds, and people see it named as an agent. Migration 0016; the rules are in `se
 
 | Caller | Public reply | Sending a draft |
 |---|---|---|
-| A person in a session | sent at once, or a draft if asked | yes |
+| A person in a session whose profile replies to clients (`tickets_reply`) | sent at once, or a draft if asked | yes |
+| A person without `tickets_reply` | a draft; asking for `draft: false` is `validation` on `draft` | `forbidden` |
 | The agent that holds the ticket (its assignee) | sent at once, or a draft if asked | yes |
 | Any other token: an agent that does not hold the ticket, a person's personal token, MCP | a draft; asking for `draft: false` is `validation` on `draft` | `forbidden` |
 
@@ -42,15 +43,16 @@ agents included. A refusal is `validation` on `assignee_id`.
 
 ### The person in charge of a project
 
-A project may name one person in charge (`projects.lead_id`, migration 0018): an active person of the team, never an agent
-(`validation` on `lead_id`). Any staff member chooses them when they create or edit the project, and the project's page shows who it
+A project may name one person in charge (`projects.lead_id`, migration 0018): an active person of the team who sees it and works tickets, never an
+agent (`validation` on `lead_id`). Whoever manages projects chooses them when they create or edit the project, and the project's page shows who it
 is. An agent that finished with a ticket hands it to them with `update_ticket` and `assignee: "lead"`, without knowing who they are.
 A ticket with no project, or a project with nobody in charge, is `validation` on `assignee`. Someone who leaves the team stays named
 until another person is chosen, and a ticket is refused for them as for any inactive account.
 
 ## Administration
 
-Settings → Administration → Agents, for administrators with a session (any other caller is `forbidden`):
+Settings → Administration → Agents, for somebody with `integrations_manage` and everything a member may do, from a session (any other
+caller is `forbidden`):
 
 | Route | Body → answer |
 |---|---|
@@ -65,7 +67,7 @@ The account endpoints (`PATCH /users/{id}`, `POST /users/{id}/invite`) answer `n
 lists people only (the accounts page); without the filter agents are listed, so they can be chosen as assignees.
 
 The activity rows `agent.created`, `agent.updated`, `agent.token_issued` and `agent.token_revoked` are read like those of the other
-settings: by an administrator's session only. Issuing a token also writes `token.created`.
+settings: by a session with `integrations_manage` only. Issuing a token also writes `token.created`.
 
 ## With webhooks
 

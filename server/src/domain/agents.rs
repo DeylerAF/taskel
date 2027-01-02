@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::{MEMBER_PROFILE, Permission},
         activity::{self, Entry},
         api_tokens::{self, ApiTokenDto, Asker, CreateToken},
         auth,
@@ -284,7 +285,7 @@ pub async fn list(
     page: Page,
     now: DateTime<Utc>,
 ) -> Result<AgentList, AppError> {
-    actor.require_admin_session()?;
+    actor.require_in_session(Permission::IntegrationsManage)?;
     let total: i64 =
         sqlx::query_scalar("SELECT count(*) FROM users WHERE agent_autonomy IS NOT NULL")
             .fetch_one(db)
@@ -303,6 +304,13 @@ pub async fn list(
     })
 }
 
+/// Whoever manages the integrations changes the agents from a session, and gives them nothing that they may not do themselves: a token of
+/// an agent acts with everything the agent may do.
+fn ensure_manages(actor: &Actor) -> Result<(), AppError> {
+    actor.require_in_session(Permission::IntegrationsManage)?;
+    actor.require_all(&Permission::MEMBER)
+}
+
 /// Creates an agent and its first token, which is answered this once.
 pub async fn create(
     db: &PgPool,
@@ -310,15 +318,15 @@ pub async fn create(
     input: CreateAgent,
     now: DateTime<Utc>,
 ) -> Result<CreatedAgent, AppError> {
-    actor.require_admin_session()?;
+    ensure_manages(actor)?;
     let name = validation::name(&input.name)?;
     validation::token_days(input.expires_in_days)?;
     let id = Uuid::now_v7();
     let mut tx = db.begin().await?;
     sqlx::query(
         "INSERT INTO users (id, email, name, password_hash, kind, role, client_id, timezone, agent_autonomy, \
-                            created_at, updated_at) \
-         VALUES ($1, $2, $3, NULL, $4, $5, NULL, $6, $7, $8, $8)",
+                            created_at, updated_at, profile_id) \
+         VALUES ($1, $2, $3, NULL, $4, $5, NULL, $6, $7, $8, $8, $9)",
     )
     .bind(id)
     .bind(format!("agent-{id}@{ADDRESS_DOMAIN}"))
@@ -328,6 +336,7 @@ pub async fn create(
     .bind(DEFAULT_TIMEZONE)
     .bind(input.autonomy)
     .bind(now)
+    .bind(MEMBER_PROFILE)
     .execute(&mut *tx)
     .await?;
     record(
@@ -356,7 +365,7 @@ pub async fn update(
     input: UpdateAgent,
     now: DateTime<Utc>,
 ) -> Result<AgentDto, AppError> {
-    actor.require_admin_session()?;
+    ensure_manages(actor)?;
     let name = input.name.as_deref().map(validation::name).transpose()?;
     let mut tx = db.begin().await?;
     let (current_name, current_autonomy, current_active) = lock(&mut tx, id).await?;
@@ -422,7 +431,7 @@ pub async fn new_token(
     input: IssueAgentToken,
     now: DateTime<Utc>,
 ) -> Result<CreatedAgent, AppError> {
-    actor.require_admin_session()?;
+    ensure_manages(actor)?;
     validation::token_days(input.expires_in_days)?;
     let mut tx = db.begin().await?;
     let (_, _, active) = lock(&mut tx, id).await?;
@@ -447,7 +456,7 @@ pub async fn revoke_token(
     id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), AppError> {
-    actor.require_admin_session()?;
+    ensure_manages(actor)?;
     let mut tx = db.begin().await?;
     lock(&mut tx, id).await?;
     if revoke_tokens(&mut tx, id, now).await? {

@@ -200,7 +200,8 @@ pub async fn authenticate_access(
                 g.id AS grant_id, g.client_host, g.client_id AS grant_client_id, g.scopes, \
                 g.expires_at AS grant_expires_at, g.revoked_at AS grant_revoked_at, g.last_used_at, \
                 u.id AS user_id, u.kind, u.role, u.client_id, u.locale, u.timezone, \
-                u.is_active AS user_active, c.is_active AS client_active \
+                u.is_active AS user_active, c.is_active AS client_active, u.scope_all, \
+                (SELECT pr.permissions FROM profiles pr WHERE pr.id = u.profile_id) AS permissions \
          FROM oauth_tokens t \
          JOIN oauth_grants g ON g.id = t.grant_id \
          JOIN users u ON u.id = g.user_id \
@@ -346,7 +347,8 @@ async fn exchange_refresh(
                 g.id AS grant_id, g.client_host, g.client_id AS grant_client_id, g.scopes, \
                 g.expires_at AS grant_expires_at, g.revoked_at AS grant_revoked_at, g.last_used_at, \
                 u.id AS user_id, u.kind, u.role, u.client_id, u.locale, u.timezone, \
-                u.is_active AS user_active, c.is_active AS client_active \
+                u.is_active AS user_active, c.is_active AS client_active, u.scope_all, \
+                (SELECT pr.permissions FROM profiles pr WHERE pr.id = u.profile_id) AS permissions \
          FROM oauth_tokens t \
          JOIN oauth_grants g ON g.id = t.grant_id \
          JOIN users u ON u.id = g.user_id \
@@ -447,7 +449,8 @@ async fn load_grant(
         "SELECT g.id AS grant_id, g.client_host, g.client_id AS grant_client_id, g.scopes, \
                 g.expires_at AS grant_expires_at, g.revoked_at AS grant_revoked_at, g.last_used_at, \
                 u.id AS user_id, u.kind, u.role, u.client_id, u.locale, u.timezone, \
-                u.is_active AS user_active, c.is_active AS client_active \
+                u.is_active AS user_active, c.is_active AS client_active, u.scope_all, \
+                (SELECT pr.permissions FROM profiles pr WHERE pr.id = u.profile_id) AS permissions \
          FROM oauth_grants g \
          JOIN users u ON u.id = g.user_id \
          LEFT JOIN clients c ON c.id = u.client_id \

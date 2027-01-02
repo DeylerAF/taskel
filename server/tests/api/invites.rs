@@ -302,6 +302,8 @@ async fn the_invitation_link_puts_the_token_in_the_fragment_of_the_web_app(pool:
             client_id: None,
             locale: None,
             timezone: None,
+            profile_id: None,
+            scope: None,
         },
         WEB_URL,
         Utc::now(),

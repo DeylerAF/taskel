@@ -1753,6 +1753,8 @@ fn client_actor(user: Uuid, client: Uuid) -> Actor {
         kind: UserKind::Client,
         role: UserRole::ClientAdmin,
         client_id: Some(client),
+        permissions: Vec::new(),
+        scope_all: true,
         via: Via::Web,
         client_label: None,
         locale: Locale::En,

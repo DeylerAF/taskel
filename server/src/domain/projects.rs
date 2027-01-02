@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         activity::{self, Changes, Entry, logged_text},
         clients,
         common::{Clearable, Page, UserKind, search_pattern},
@@ -221,24 +222,76 @@ pub async fn insert(
 }
 
 /// The person in charge of a project must be an active person of the team. An agent is none: it hands its tickets to them.
-async fn ensure_lead(conn: &mut PgConnection, user_id: Uuid) -> Result<(), AppError> {
-    let may_lead: Option<bool> = sqlx::query_scalar(
-        "SELECT kind = 'staff' AND is_active AND agent_autonomy IS NULL FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_optional(conn)
-    .await?;
-    if may_lead == Some(true) {
+/// They are handed tickets of it, so they see the project and may work tickets.
+async fn ensure_lead(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    client_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    let person: Option<bool> =
+        sqlx::query_scalar("SELECT agent_autonomy IS NULL FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if person == Some(true)
+        && access::can_work(
+            conn,
+            user_id,
+            Permission::TicketsWork,
+            client_id,
+            project_id,
+        )
+        .await?
+    {
         Ok(())
     } else {
         Err(AppError::field(
             "lead_id",
-            "Choose an active person of the team. An agent cannot be in charge of a project.",
+            "Choose an active person of the team who sees this project and works tickets. An agent cannot be in charge of a project.",
         ))
     }
 }
 
-/// Lists projects, ordered by key, one page at a time. Staff only: a client user gets `forbidden`.
+/// The project `key` as an account of the team may name it in a request: one it does not see is the same as one that does not exist,
+/// a validation error on `project`.
+pub async fn ensure_named(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    key: &str,
+) -> Result<(), AppError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM projects p WHERE p.key = $1 AND {})",
+        access::sees(actor, "p.client_id", "p.id")
+    );
+    let seen: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(key)
+        .fetch_one(conn)
+        .await?;
+    if seen {
+        Ok(())
+    } else {
+        Err(AppError::field("project", "Choose an existing project."))
+    }
+}
+
+/// The client of a project that `actor` creates or changes: it exists, and the whole client is in the scope of `actor`. A client that
+/// is not seen is the same as one that does not exist.
+async fn ensure_client(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    client_id: Uuid,
+) -> Result<(), AppError> {
+    if clients::find(&mut *conn, client_id).await?.is_some()
+        && access::actor_sees(conn, actor, Some(client_id), None).await?
+    {
+        Ok(())
+    } else {
+        Err(AppError::field("client_id", "Choose an existing client."))
+    }
+}
+
+/// Lists the projects of the caller's scope, ordered by key, one page at a time. Staff only: a client user gets `forbidden`.
 pub async fn list(
     db: &PgPool,
     actor: &Actor,
@@ -247,18 +300,19 @@ pub async fn list(
 ) -> Result<ProjectList, AppError> {
     actor.require_staff()?;
     let search = search_pattern(filter.q.as_deref())?;
-    let total: i64 = sqlx::query_scalar(
+    let sees = access::sees(actor, "p.client_id", "p.id");
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM projects p \
          WHERE ($1::text IS NULL OR p.name ILIKE $1 OR p.key ILIKE $1) \
            AND ($2::uuid IS NULL OR p.client_id = $2) \
-           AND ($3::bool IS NULL OR p.is_archived = $3)",
-    )
+           AND ($3::bool IS NULL OR p.is_archived = $3) AND {sees}"
+    )))
     .bind(search.as_deref())
     .bind(filter.client_id)
     .bind(filter.archived)
     .fetch_one(db)
     .await?;
-    let rows = sqlx::query_as::<_, ProjectRow>(
+    let rows = sqlx::query_as::<_, ProjectRow>(sqlx::AssertSqlSafe(format!(
         "SELECT p.id, p.key, p.name, LEFT(p.description, $6) AS description, \
                 length(p.description) > $6 AS description_truncated, p.client_id, c.name AS client_name, \
                 p.lead_id, l.name AS lead_name, p.is_archived, \
@@ -267,10 +321,10 @@ pub async fn list(
          FROM projects p LEFT JOIN clients c ON c.id = p.client_id LEFT JOIN users l ON l.id = p.lead_id \
          WHERE ($1::text IS NULL OR p.name ILIKE $1 OR p.key ILIKE $1) \
            AND ($2::uuid IS NULL OR p.client_id = $2) \
-           AND ($3::bool IS NULL OR p.is_archived = $3) \
+           AND ($3::bool IS NULL OR p.is_archived = $3) AND {sees} \
          ORDER BY p.key \
-         LIMIT $4 OFFSET $5",
-    )
+         LIMIT $4 OFFSET $5"
+    )))
     .bind(search.as_deref())
     .bind(filter.client_id)
     .bind(filter.archived)
@@ -285,34 +339,55 @@ pub async fn list(
     })
 }
 
-/// Reads one project by its key. Staff only.
+/// Reads one project of the caller's scope by its key. Staff only.
 pub async fn read(db: &PgPool, actor: &Actor, raw_key: &str) -> Result<ProjectDto, AppError> {
     actor.require_staff()?;
     let key = path_key(raw_key)?;
     let mut conn = db.acquire().await?;
-    find(&mut conn, &key).await?.ok_or(AppError::NotFound)
+    let project = find(&mut conn, &key).await?.ok_or(AppError::NotFound)?;
+    ensure_seen(&mut conn, actor, &project).await?;
+    Ok(project)
 }
 
-/// Creates a project. Admins and members. A client, when given, must exist.
+/// A project outside the scope of the caller is `not_found`, so its existence does not leak.
+async fn ensure_seen(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    project: &ProjectDto,
+) -> Result<(), AppError> {
+    if access::actor_sees(conn, actor, project.client_id, Some(project.id)).await? {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+/// Creates a project. Whoever manages the projects. A client, when given, must exist and be in the caller's scope; an internal project
+/// needs the whole scope, because no smaller one would hold it.
 pub async fn create(
     db: &PgPool,
     actor: &Actor,
     input: CreateProject,
     now: DateTime<Utc>,
 ) -> Result<ProjectDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::ProjectsManage)?;
     let key = normalise_key(&input.key)?;
     let name = validation::name(&input.name)?;
     let description = validation::project_description(input.description.as_deref().unwrap_or(""))?;
 
     let mut tx = db.begin().await?;
-    if let Some(client_id) = input.client_id
-        && clients::find(&mut tx, client_id).await?.is_none()
-    {
-        return Err(AppError::field("client_id", "Choose an existing client."));
+    match input.client_id {
+        Some(client_id) => ensure_client(&mut tx, actor, client_id).await?,
+        None if !actor.scope_all => {
+            return Err(AppError::field(
+                "client_id",
+                "Choose the client of this project.",
+            ));
+        }
+        None => {}
     }
     if let Some(lead_id) = input.lead_id {
-        ensure_lead(&mut tx, lead_id).await?;
+        ensure_lead(&mut tx, lead_id, input.client_id, None).await?;
     }
     let id = insert(
         &mut tx,
@@ -348,7 +423,7 @@ pub async fn create(
     Ok(project)
 }
 
-/// Edits a project: its name, description, client (`null` makes it internal), person in charge, and whether it is archived. Staff only.
+/// Edits a project: its name, description, client (`null` makes it internal), person in charge, and whether it is archived. Whoever manages the projects.
 /// Only the fields that really change are written, and then `project.updated` records each one with its old and new value.
 pub async fn update(
     db: &PgPool,
@@ -357,7 +432,7 @@ pub async fn update(
     input: UpdateProject,
     now: DateTime<Utc>,
 ) -> Result<ProjectDto, AppError> {
-    actor.require_staff()?;
+    actor.require(Permission::ProjectsManage)?;
     let key = path_key(raw_key)?;
     let name = input.name.as_deref().map(validation::name).transpose()?;
     let description = input
@@ -377,21 +452,30 @@ pub async fn update(
         return Err(AppError::NotFound);
     }
     let current = find(&mut tx, &key).await?.ok_or(AppError::NotFound)?;
-    if let Clearable::Set(client_id) = input.client_id
-        && clients::find(&mut tx, client_id).await?.is_none()
-    {
-        return Err(AppError::field("client_id", "Choose an existing client."));
+    ensure_seen(&mut tx, actor, &current).await?;
+    let next_client = input.client_id.apply(current.client_id);
+    if next_client != current.client_id {
+        match next_client {
+            Some(client_id) => ensure_client(&mut tx, actor, client_id).await?,
+            // Without its client the project would leave the scope of whoever sees it through the client.
+            None if !access::actor_sees(&mut tx, actor, None, Some(current.id)).await? => {
+                return Err(AppError::field(
+                    "client_id",
+                    "Choose the client of this project.",
+                ));
+            }
+            None => {}
+        }
     }
 
     if let Clearable::Set(lead_id) = input.lead_id
         && Some(lead_id) != current.lead_id
     {
-        ensure_lead(&mut tx, lead_id).await?;
+        ensure_lead(&mut tx, lead_id, next_client, Some(current.id)).await?;
     }
 
     let next_name = name.unwrap_or_else(|| current.name.clone());
     let next_description = description.unwrap_or_else(|| current.description.clone());
-    let next_client = input.client_id.apply(current.client_id);
     let next_lead = input.lead_id.apply(current.lead_id);
     let next_archived = input.is_archived.unwrap_or(current.is_archived);
 

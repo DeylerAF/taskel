@@ -177,6 +177,8 @@ pub async fn invite(
             client_id,
             locale: None,
             timezone: None,
+            profile_id: None,
+            scope: None,
         },
         WEB_URL,
         Utc::now(),

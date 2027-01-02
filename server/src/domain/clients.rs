@@ -1,5 +1,5 @@
-//! Client organisations (SPEC section 1; milestone M1: data model and permission table). Staff read the clients and admins
-//! change them. A client user never lists clients: its own client arrives in `/auth/me`. Every change writes its activity
+//! Client organisations (SPEC section 1; milestone M1: data model and permission table). Staff read the clients of
+//! their scope, and whoever manages the clients changes them. A client user never lists clients: its own client arrives in `/auth/me`. Every change writes its activity
 //! row in the same transaction. The HTTP handlers in `http::clients` are thin adapters over these functions.
 
 use chrono::{DateTime, Utc};
@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         activity::{self, Entry},
         auth,
         common::{Page, search_pattern},
@@ -135,16 +136,41 @@ pub async fn insert(
     Ok(id)
 }
 
-/// A client user sees its own client and no other. Another client is `not_found`, so its existence does not leak.
-fn ensure_visible(actor: &Actor, client_id: Uuid) -> Result<(), AppError> {
-    if actor.can_access_client(client_id) {
+/// The caller must see the client: a client user its own, a person of the team the ones of its scope, by themselves or through a
+/// project. Another client is `not_found`, so its existence does not leak.
+pub async fn ensure_visible(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    client_id: Uuid,
+) -> Result<(), AppError> {
+    let sql = format!("SELECT {}", access::sees_client(actor, "$1::uuid"));
+    let visible: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(client_id)
+        .fetch_one(conn)
+        .await?;
+    if visible {
         Ok(())
     } else {
         Err(AppError::NotFound)
     }
 }
 
-/// Lists clients, ordered by name. Staff only: a client user gets `forbidden`.
+/// The caller must have the whole client in its scope, as the changes of a client and of its accounts need. A client that the
+/// caller may not know is `not_found`; one it knows only through a project is `forbidden`.
+pub async fn ensure_whole(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    client_id: Uuid,
+) -> Result<(), AppError> {
+    ensure_visible(&mut *conn, actor, client_id).await?;
+    if access::actor_sees(conn, actor, Some(client_id), None).await? {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// Lists the clients of the caller's scope, ordered by name. Staff only: a client user gets `forbidden`.
 pub async fn list(
     db: &PgPool,
     actor: &Actor,
@@ -153,24 +179,25 @@ pub async fn list(
 ) -> Result<ClientList, AppError> {
     actor.require_staff()?;
     let search = search_pattern(filter.q.as_deref())?;
-    let total: i64 = sqlx::query_scalar(
+    let sees = access::sees_client(actor, "c.id");
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM clients c \
          WHERE ($1::text IS NULL OR c.name ILIKE $1 OR c.slug::text ILIKE $1) \
-           AND ($2::bool IS NULL OR c.is_active = $2)",
-    )
+           AND ($2::bool IS NULL OR c.is_active = $2) AND {sees}"
+    )))
     .bind(search.as_deref())
     .bind(filter.active)
     .fetch_one(db)
     .await?;
-    let rows = sqlx::query_as::<_, ClientRow>(
+    let rows = sqlx::query_as::<_, ClientRow>(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, c.name, c.slug::text AS slug, c.is_active, c.ai_enabled, c.created_at, \
                 (SELECT count(*) FROM users u WHERE u.client_id = c.id) AS user_count \
          FROM clients c \
          WHERE ($1::text IS NULL OR c.name ILIKE $1 OR c.slug::text ILIKE $1) \
-           AND ($2::bool IS NULL OR c.is_active = $2) \
+           AND ($2::bool IS NULL OR c.is_active = $2) AND {sees} \
          ORDER BY c.name, c.id \
-         LIMIT $3 OFFSET $4",
-    )
+         LIMIT $3 OFFSET $4"
+    )))
     .bind(search.as_deref())
     .bind(filter.active)
     .bind(page.limit)
@@ -183,24 +210,27 @@ pub async fn list(
     })
 }
 
-/// Reads one client. Staff read every client. A client user reads its own client through `/auth/me`, so for its own
+/// Reads one client. Staff read the clients of their scope. A client user reads its own client through `/auth/me`, so for its own
 /// client it gets `forbidden`; another client is `not_found`.
 pub async fn read(db: &PgPool, actor: &Actor, id: Uuid) -> Result<ClientDto, AppError> {
     let mut conn = db.acquire().await?;
     let client = find(&mut conn, id).await?.ok_or(AppError::NotFound)?;
-    ensure_visible(actor, id)?;
+    ensure_visible(&mut conn, actor, id).await?;
     actor.require_staff()?;
     Ok(client)
 }
 
-/// Creates a client. Admins only. The slug is the one given, or else it is derived from the name.
+/// Creates a client. Whoever manages the clients and sees the whole company: a new client is in no other scope. The slug is the one given, or else it is derived from the name.
 pub async fn create(
     db: &PgPool,
     actor: &Actor,
     input: CreateClient,
     now: DateTime<Utc>,
 ) -> Result<ClientDto, AppError> {
-    actor.require_admin()?;
+    actor.require(Permission::ClientsManage)?;
+    if !actor.scope_all {
+        return Err(AppError::Forbidden);
+    }
     let name = validation::name(&input.name)?;
     let slug = match input.slug.as_deref().map(str::trim) {
         Some(given) if !given.is_empty() => validation::slug(given)?,
@@ -230,7 +260,7 @@ pub async fn create(
     Ok(client)
 }
 
-/// Edits a client: its name, whether it is active and whether its ticket text may go to an AI model. Admins only.
+/// Edits a client: its name, whether it is active and whether its ticket text may go to an AI model. Whoever manages the clients.
 /// Deactivating a client revokes the sessions and personal tokens of its users in the same transaction. Only the fields
 /// that really change are written, and only then is `client.updated` recorded.
 pub async fn update(
@@ -242,8 +272,9 @@ pub async fn update(
 ) -> Result<ClientDto, AppError> {
     let mut tx = db.begin().await?;
     let current = find(&mut tx, id).await?.ok_or(AppError::NotFound)?;
-    ensure_visible(actor, id)?;
-    actor.require_admin()?;
+    ensure_visible(&mut tx, actor, id).await?;
+    actor.require(Permission::ClientsManage)?;
+    ensure_whole(&mut tx, actor, id).await?;
 
     let name = input.name.as_deref().map(validation::name).transpose()?;
     let next_name = name.unwrap_or_else(|| current.name.clone());

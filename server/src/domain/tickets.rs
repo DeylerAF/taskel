@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     actor::{Actor, Credential},
     domain::{
+        access::{self, Permission},
         activity::{self, Changes, Entry, logged_text},
         agents::{self, AgentAutonomy},
         assistant_session,
@@ -629,9 +630,10 @@ pub(crate) const UNREAD: &str = "(NOT EXISTS (SELECT 1 FROM ticket_reads rd WHER
            AND so.answered_by IS DISTINCT FROM $1 AND so.answered_at > rd.last_read_at))";
 
 /// The WHERE of the ticket lists, with one bind per filter, `$1` to `$12`. Each filter is optional: a NULL or an empty bind
-/// matches every row. `$3` confines a client user to its client; for staff it is the client filter. `$12` is true for an
-/// AI-facing call, which keeps only the clients with AI consent (milestone M3-C). The lists join `clients` as `c`.
-fn filters() -> String {
+/// matches every row. `$3` is the client filter of staff. `$12` is true for an
+/// AI-facing call, which keeps only the clients with AI consent (milestone M3-C). The lists join `clients` as `c`. Only the tickets
+/// that the caller sees are left.
+fn filters(actor: &Actor) -> String {
     format!(
         "($3::uuid IS NULL OR t.client_id = $3) \
          AND (cardinality($4::text[]) = 0 OR t.status = ANY($4::text[])) \
@@ -642,18 +644,15 @@ fn filters() -> String {
          AND ($9::bool IS NULL OR ({unread}) = $9::bool) \
          AND ($10::uuid IS NULL OR t.assignee_id = $10) \
          AND (NOT $11::bool OR t.assignee_id IS NULL) \
-         AND (NOT $12::bool OR c.ai_enabled)",
-        unread = UNREAD
+         AND (NOT $12::bool OR c.ai_enabled) AND {seen}",
+        unread = UNREAD,
+        seen = seen(actor)
     )
 }
 
-/// The client a caller is confined to: none for staff, who see every ticket. A client user without a client sees nothing,
-/// because the nil id matches no ticket.
-fn confinement(actor: &Actor) -> Option<Uuid> {
-    match actor.kind {
-        UserKind::Staff => None,
-        UserKind::Client => Some(actor.client_id.unwrap_or(Uuid::nil())),
-    }
+/// The SQL condition of the tickets `t` that the caller sees: a client user the ones of its client, staff the ones of their scope.
+pub(crate) fn seen(actor: &Actor) -> String {
+    access::sees(actor, "t.client_id", "t.project_id")
 }
 
 /// The columns of a staff row, from the joined tables. `$1` is the caller and `$2` is true (staff).
@@ -687,18 +686,17 @@ fn client_list_columns() -> String {
 }
 
 /// The id, and the AI consent of the client, of the ticket with `number` when the caller may see it. `None` when it does not
-/// exist or belongs to another client.
+/// exist, belongs to another client or is outside the caller's scope.
 async fn visible_id(
     conn: &mut PgConnection,
     actor: &Actor,
     number: i32,
 ) -> Result<Option<(Uuid, bool)>, AppError> {
-    Ok(sqlx::query_as::<_, (Uuid, bool)>(
-        "SELECT t.id, c.ai_enabled FROM tickets t JOIN clients c ON c.id = t.client_id \
-         WHERE t.number = $1 AND ($2::uuid IS NULL OR t.client_id = $2)",
-    )
+    Ok(sqlx::query_as::<_, (Uuid, bool)>(AssertSqlSafe(format!(
+        "SELECT t.id, c.ai_enabled FROM tickets t JOIN clients c ON c.id = t.client_id WHERE t.number = $1 AND {}",
+        seen(actor)
+    )))
     .bind(number)
-    .bind(confinement(actor))
     .fetch_optional(conn)
     .await?)
 }
@@ -750,16 +748,16 @@ pub async fn lock_visible(
     raw_key: &str,
 ) -> Result<CurrentTicket, AppError> {
     let number = number_of_key(raw_key).ok_or(AppError::NotFound)?;
-    let current = sqlx::query_as::<_, CurrentTicket>(
+    let current = sqlx::query_as::<_, CurrentTicket>(AssertSqlSafe(format!(
         "SELECT t.id, t.number, t.client_id, t.project_id, p.key AS project_key, t.kind, t.title, t.description, \
                 t.steps_to_reproduce, t.expected_behavior, t.actual_behavior, t.environment, t.status, t.priority, \
                 t.reporter_id, t.assignee_id, t.first_response_at, t.resolved_at, t.closed_at, t.updated_at, c.ai_enabled \
          FROM tickets t JOIN clients c ON c.id = t.client_id LEFT JOIN projects p ON p.id = t.project_id AND p.client_id = t.client_id \
-         WHERE t.number = $1 AND ($2::uuid IS NULL OR t.client_id = $2) \
+         WHERE t.number = $1 AND {} \
          FOR NO KEY UPDATE OF t",
-    )
+        seen(actor)
+    )))
     .bind(number)
-    .bind(confinement(actor))
     .fetch_optional(conn)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -797,13 +795,13 @@ async fn staff_detail(
     id: Uuid,
 ) -> Result<TicketDetailDto, AppError> {
     let ticket = sqlx::query_as::<_, TicketDto>(AssertSqlSafe(format!(
-        "{} WHERE t.id = $3 AND ($4::uuid IS NULL OR t.client_id = $4)",
-        staff_columns()
+        "{} WHERE t.id = $3 AND {}",
+        staff_columns(),
+        seen(actor)
     )))
     .bind(actor.user_id)
     .bind(true)
     .bind(id)
-    .bind(confinement(actor))
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -819,7 +817,7 @@ async fn staff_detail(
     let drafts = ticket_messages::drafts_for_staff(conn, id).await?;
     let solution = ticket_solutions::current(conn, id).await?;
     let attachments = attachments::for_staff(conn, id).await?;
-    let linked_tasks = linked_tasks(conn, id).await?;
+    let linked_tasks = linked_tasks(conn, actor, id).await?;
     let logged_minutes = linked_tasks.iter().map(|task| task.logged_minutes).sum();
     Ok(TicketDetailDto {
         ticket,
@@ -885,13 +883,13 @@ async fn client_detail(
          FROM tickets t \
          LEFT JOIN projects p ON p.id = t.project_id AND p.client_id = t.client_id \
          LEFT JOIN users r ON r.id = t.reporter_id \
-         WHERE t.id = $3 AND ($4::uuid IS NULL OR t.client_id = $4)",
-        unread = UNREAD
+         WHERE t.id = $3 AND {seen}",
+        unread = UNREAD,
+        seen = seen(actor)
     )))
     .bind(actor.user_id)
     .bind(false)
     .bind(id)
-    .bind(confinement(actor))
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -945,10 +943,11 @@ pub async fn view(
     }
 }
 
-/// The tasks linked to a ticket, with the minutes logged on each. The minutes use the same rule as the time entries
+/// The tasks linked to a ticket that the caller sees, with the minutes logged on each. The minutes use the same rule as the time entries
 /// (`time::ENTRY_MINUTES_SQL`).
 async fn linked_tasks(
     conn: &mut PgConnection,
+    actor: &Actor,
     ticket_id: Uuid,
 ) -> Result<Vec<LinkedTaskDto>, AppError> {
     let sql = format!(
@@ -956,9 +955,10 @@ async fn linked_tasks(
          (SELECT COALESCE(SUM({minutes}), 0)::bigint FROM time_entries te \
            WHERE te.task_id = t.id AND te.deleted_at IS NULL AND te.ended_at IS NOT NULL) AS logged_minutes \
          FROM tasks t JOIN projects p ON p.id = t.project_id \
-         WHERE t.ticket_id = $1 \
+         WHERE t.ticket_id = $1 AND {seen} \
          ORDER BY t.created_at, t.id",
-        minutes = crate::domain::time::ENTRY_MINUTES_SQL
+        minutes = crate::domain::time::ENTRY_MINUTES_SQL,
+        seen = access::sees(actor, "p.client_id", "p.id")
     );
     Ok(sqlx::query_as::<_, LinkedTaskDto>(AssertSqlSafe(sql))
         .bind(ticket_id)
@@ -995,22 +995,18 @@ pub async fn list(
         Some(AssigneeFilter::User(id)) => (Some(id), false),
         Some(AssigneeFilter::Unassigned) => (None, true),
     };
-    let scope = if staff {
-        filter.client_id
-    } else {
-        confinement(actor)
-    };
+    let client = filter.client_id;
     let order = filter.sort.order_by();
 
     let count_sql = format!(
         "SELECT count(*) FROM tickets t JOIN clients c ON c.id = t.client_id \
          LEFT JOIN projects p ON p.id = t.project_id AND p.client_id = t.client_id WHERE {filters}",
-        filters = filters()
+        filters = filters(actor)
     );
     let total: i64 = sqlx::query_scalar(AssertSqlSafe(count_sql))
         .bind(actor.user_id)
         .bind(staff)
-        .bind(scope)
+        .bind(client)
         .bind(statuses.clone())
         .bind(filter.kind)
         .bind(filter.priority)
@@ -1027,13 +1023,13 @@ pub async fn list(
         let sql = format!(
             "{columns} WHERE {filters} ORDER BY {order} LIMIT $13 OFFSET $14",
             columns = staff_columns(),
-            filters = filters(),
+            filters = filters(actor),
             order = order
         );
         let rows = sqlx::query_as::<_, TicketDto>(AssertSqlSafe(sql))
             .bind(actor.user_id)
             .bind(staff)
-            .bind(scope)
+            .bind(client)
             .bind(statuses)
             .bind(filter.kind)
             .bind(filter.priority)
@@ -1052,13 +1048,13 @@ pub async fn list(
         let sql = format!(
             "{columns} WHERE {filters} ORDER BY {order} LIMIT $14 OFFSET $15",
             columns = client_list_columns(),
-            filters = filters(),
+            filters = filters(actor),
             order = order
         );
         let rows = sqlx::query_as::<_, ClientTicketDto>(AssertSqlSafe(sql))
             .bind(actor.user_id)
             .bind(staff)
-            .bind(scope)
+            .bind(client)
             .bind(statuses)
             .bind(filter.kind)
             .bind(filter.priority)
@@ -1083,14 +1079,15 @@ pub async fn list(
 /// How many clients without AI consent have any ticket (`search_tickets`, milestone M3-C). An AI-facing search leaves their
 /// tickets out and says how many clients it left out. The count does not follow the search's filters: a count that did would
 /// tell a query whether a refused client's ticket matches its text, a yes or no about refused data (security review). Any
-/// other caller gets 0, because its search is not limited by consent.
+/// other caller gets 0, because its search is not limited by consent. Only the tickets of the caller's scope count.
 pub async fn ai_excluded_clients(db: &PgPool, actor: &Actor) -> Result<i64, AppError> {
     if !ai_facing(actor) {
         return Ok(0);
     }
-    let excluded: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT t.client_id) FROM tickets t JOIN clients c ON c.id = t.client_id WHERE NOT c.ai_enabled",
-    )
+    let excluded: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(DISTINCT t.client_id) FROM tickets t JOIN clients c ON c.id = t.client_id WHERE NOT c.ai_enabled AND {}",
+        seen(actor)
+    )))
     .fetch_one(db)
     .await?;
     Ok(excluded)
@@ -1382,7 +1379,8 @@ async fn ensure_open_room(conn: &mut PgConnection, client_id: Uuid) -> Result<()
 }
 
 /// Creates a ticket. A client user makes a ticket for its own client, in a project of that client that is not archived,
-/// with `source` `form` and itself as the reporter. Staff make one for the client they name, with `source` `staff`.
+/// with `source` `form` and itself as the reporter. Whoever works tickets makes one for the client they
+/// name, where their scope reaches, with `source` `staff`.
 /// Its status is `new`. The creator's read mark is written at once, so the creator does not see its own ticket as unread.
 pub async fn create(
     db: &PgPool,
@@ -1391,7 +1389,9 @@ pub async fn create(
     now: DateTime<Utc>,
 ) -> Result<TicketAnswer, AppError> {
     let staff = actor.kind == UserKind::Staff;
-    if !staff && (input.client_id.is_some() || input.reporter_id.is_some()) {
+    if staff {
+        actor.require(Permission::TicketsWork)?;
+    } else if input.client_id.is_some() || input.reporter_id.is_some() {
         return Err(AppError::Forbidden);
     }
     let client_id = if staff {
@@ -1432,8 +1432,13 @@ pub async fn create(
 
     let mut tx = db.begin().await?;
     let (reporter_id, source) = if staff {
-        if clients::find(&mut tx, client_id).await?.is_none() {
-            return Err(AppError::field("client_id", "Choose an existing client."));
+        // A client that the caller does not see is the same as one that does not exist.
+        match clients::ensure_visible(&mut tx, actor, client_id).await {
+            Ok(()) if clients::find(&mut tx, client_id).await?.is_some() => {}
+            Ok(()) | Err(AppError::NotFound) => {
+                return Err(AppError::field("client_id", "Choose an existing client."));
+            }
+            Err(error) => return Err(error),
         }
         if let Some(reporter) = input.reporter_id {
             let reporter_client: Option<Option<Uuid>> =
@@ -1456,6 +1461,7 @@ pub async fn create(
         Some(key) => Some(active_project(&mut tx, key, client_id).await?),
         None => None,
     };
+    ensure_in_scope(&mut tx, actor, client_id, project_id).await?;
     if !staff {
         ensure_open_room(&mut tx, client_id).await?;
     }
@@ -1523,6 +1529,23 @@ pub async fn create(
     let answer = view(&mut tx, actor, id).await?;
     tx.commit().await?;
     Ok(answer)
+}
+
+/// A ticket must stay where its writer sees it: in a client of the scope, or in one of its projects.
+async fn ensure_in_scope(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    client_id: Uuid,
+    project_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    if access::actor_sees(conn, actor, Some(client_id), project_id).await? {
+        Ok(())
+    } else {
+        Err(AppError::field(
+            "project",
+            "Choose an active project of this client.",
+        ))
+    }
 }
 
 /// The assignment an agent may make (docs/agents.md). It hands a ticket it holds to anyone, or back to nobody. It takes a ticket
@@ -1594,7 +1617,8 @@ pub async fn project_lead(
     })
 }
 
-/// Edits a ticket. Staff change any field of `UpdateTicket`; a client user may only close the ticket.
+/// Edits a ticket. Whoever works tickets changes any field of `UpdateTicket`; a client user may only close the ticket. A new project
+/// must leave the ticket in the scope of the caller and of its assignee.
 ///
 /// The order is: the ticket is visible (`not_found`), a client user names only `status: closed` (`forbidden`), the values
 /// are valid (`validation`). A status change runs through `stamps_after`. Only the fields that really change are written,
@@ -1610,6 +1634,9 @@ pub async fn update(
     let mut tx = db.begin().await?;
     let current = lock_visible(&mut tx, actor, raw_key).await?;
     let staff = actor.kind == UserKind::Staff;
+    if staff {
+        actor.require(Permission::TicketsWork)?;
+    }
     if !staff
         && (input.names_a_field_besides_status()
             || input
@@ -1664,16 +1691,36 @@ pub async fn update(
             }
         }
     };
+    if project_id != current.project_id {
+        ensure_in_scope(&mut tx, actor, current.client_id, project_id).await?;
+    }
     let assignee_id = match &input.assignee_id {
         Clearable::Keep => current.assignee_id,
         Clearable::Clear => None,
         Clearable::Set(user) => {
             if Some(*user) != current.assignee_id {
-                tasks::ensure_assignable(&mut tx, *user).await?;
+                tasks::ensure_assignable(
+                    &mut tx,
+                    *user,
+                    Permission::TicketsWork,
+                    Some(current.client_id),
+                    project_id,
+                )
+                .await?;
             }
             Some(*user)
         }
     };
+    if project_id != current.project_id
+        && assignee_id == current.assignee_id
+        && let Some(assignee) = assignee_id
+        && !access::person_sees(&mut tx, assignee, Some(current.client_id), project_id).await?
+    {
+        return Err(AppError::field(
+            "project",
+            "The assignee does not see this project. Choose another assignee too.",
+        ));
+    }
     if assignee_id != current.assignee_id
         && let Some(autonomy) = agents::autonomy_of(&mut tx, actor.user_id).await?
     {
@@ -1872,27 +1919,32 @@ pub async fn similar(
     }
     // The answer shows the titles of the client's tickets, so an AI-facing search needs the client's AI consent (milestone M3-C,
     // security review). A client that does not exist has no tickets, so it has nothing to refuse.
-    let consent: Option<bool> = sqlx::query_scalar("SELECT ai_enabled FROM clients WHERE id = $1")
-        .bind(client)
-        .fetch_optional(db)
-        .await?;
+    // The same for a client that the caller does not see.
+    let consent: Option<bool> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT ai_enabled FROM clients c WHERE c.id = $1 AND {}",
+        access::sees_client(actor, "c.id")
+    )))
+    .bind(client)
+    .fetch_optional(db)
+    .await?;
     if let Some(ai_enabled) = consent {
         ensure_ai_consent(actor, ai_enabled)?;
     }
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tickets WHERE client_id = $1 AND title % $2::text",
-    )
+    let seen = seen(actor);
+    let total: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*) FROM tickets t WHERE t.client_id = $1 AND t.title % $2::text AND {seen}"
+    )))
     .bind(client)
     .bind(&text)
     .fetch_one(db)
     .await?;
-    let items = sqlx::query_as::<_, SimilarTicketDto>(
+    let items = sqlx::query_as::<_, SimilarTicketDto>(AssertSqlSafe(format!(
         "SELECT 'TK-' || t.number::text AS key, t.kind, t.title, t.status, t.created_at, t.updated_at \
          FROM tickets t \
-         WHERE t.client_id = $1 AND t.title % $2::text \
+         WHERE t.client_id = $1 AND t.title % $2::text AND {seen} \
          ORDER BY similarity(t.title, $2::text) DESC, t.number DESC \
-         LIMIT $3",
-    )
+         LIMIT $3"
+    )))
     .bind(client)
     .bind(&text)
     .bind(SIMILAR_LIMIT)
@@ -1901,12 +1953,12 @@ pub async fn similar(
     Ok(SimilarTicketList { items, total })
 }
 
-/// Creates a task in `input.project` from a ticket (`POST /tickets/{key}/tasks`, milestone M3-B). Staff only. The task is linked
+/// Creates a task in `input.project` from a ticket (`POST /tickets/{key}/tasks`, milestone M3-B). Whoever works tasks. The task is linked
 /// to the ticket through `tasks.ticket_id`, and several tasks may link to one ticket. A `new` ticket becomes `triaged`; that move
 /// is a status change, so it moves `updated_at` as a client can see it. The task takes the defaults of a new task (status `todo`,
 /// priority `medium`, kind `task`, no assignee). The title is required: the ticket's title is a client's text, so it is never
 /// copied into a task (milestone M3, security review; before it defaulted to the ticket's title). Order of the checks: the
-/// ticket is visible (`not_found`), the caller is staff (`forbidden`), the project and the values (`validation`), and the project
+/// ticket is visible (`not_found`), the caller works tasks (`forbidden`), the project and the values (`validation`), and the project
 /// is not archived (`conflict`, as for any task).
 pub async fn create_task(
     db: &PgPool,
@@ -1917,7 +1969,7 @@ pub async fn create_task(
 ) -> Result<TaskDto, AppError> {
     let mut tx = db.begin().await?;
     let ticket = lock_visible(&mut tx, actor, raw_key).await?;
-    actor.require_staff()?;
+    actor.require(Permission::TasksWork)?;
     let project = projects::normalise_key(&input.project)
         .map_err(|_| AppError::field("project", "Choose an existing project."))?;
     let title = match input.title.as_deref() {
@@ -1941,6 +1993,7 @@ pub async fn create_task(
         due_date: None,
         ticket_id: Some(ticket.id),
     };
+    projects::ensure_named(&mut tx, actor, &project).await?;
     let task = tasks::insert(&mut tx, &project, &new, Some(actor.user_id), now).await?;
     activity::record(
         &mut tx,
@@ -2221,6 +2274,8 @@ mod tests {
             kind: UserKind::Staff,
             role: UserRole::Member,
             client_id: None,
+            permissions: Permission::MEMBER.to_vec(),
+            scope_all: true,
             via,
             client_label: None,
             locale: Locale::Es,

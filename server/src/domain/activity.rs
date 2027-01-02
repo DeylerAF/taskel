@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     actor::Actor,
     domain::{
+        access::{self, Permission},
         common::{Page, Via},
         tasks::{self, TaskKey},
         tickets,
@@ -156,7 +157,72 @@ struct ActivityRow {
     data: serde_json::Value,
 }
 
-/// Newest first, one page. Staff (admins and members) only. A key (a task key or a ticket key) that names nothing matches no row.
+/// The filters of the list, `$1` to `$8`.
+const ACTIVITY_FILTERS: &str = "($1::text IS NULL OR a.entity_type = $1) \
+     AND ($2::uuid IS NULL OR a.entity_id = $2) \
+     AND ($3::uuid IS NULL OR a.actor_id = $3) \
+     AND ($4::text IS NULL OR a.via = $4) \
+     AND ($5::uuid IS NULL OR ((a.entity_type = 'task' AND a.entity_id = $5) \
+          OR (a.entity_type = 'time_entry' \
+              AND a.entity_id IN (SELECT te.id FROM time_entries te WHERE te.task_id = $5)))) \
+     AND ($7::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $7)) \
+     AND NOT ($6::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
+          JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
+     AND NOT ($8::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook', 'agent'))";
+
+/// The SQL condition of the rows `a` that the profile and the scope of the caller leave it (docs/permissions.md). The profiles are for
+/// whoever manages the team, and the time of other people for whoever may read it. A caller whose scope is not the whole company
+/// gets its own rows of the tokens, the rows of the team's accounts, and of everything else the rows of what it sees; a kind of row
+/// that this does not name is left out.
+fn seen_rows(actor: &Actor) -> String {
+    let mut conditions = Vec::new();
+    if !actor.can(Permission::TeamManage) {
+        conditions.push("a.entity_type <> 'profile'".to_owned());
+    }
+    if !actor.can(Permission::ReportsView) && !actor.can(Permission::TimeManage) {
+        conditions.push(format!(
+            "(a.entity_type <> 'time_entry' OR EXISTS (SELECT 1 FROM time_entries te \
+              WHERE te.id = a.entity_id AND te.user_id = '{}'))",
+            actor.user_id
+        ));
+    }
+    if !actor.scope_all {
+        let ticket = access::sees(actor, "t.client_id", "t.project_id");
+        let project = access::sees(actor, "p.client_id", "p.id");
+        let client = access::sees_client(actor, "a.entity_id");
+        let account = access::sees_client(actor, "x.client_id");
+        conditions.push(format!(
+            "CASE a.entity_type \
+               WHEN 'ticket' THEN EXISTS (SELECT 1 FROM tickets t WHERE t.id = a.entity_id AND {ticket}) \
+               WHEN 'project' THEN EXISTS (SELECT 1 FROM projects p WHERE p.id = a.entity_id AND {project}) \
+               WHEN 'task' THEN EXISTS (SELECT 1 FROM tasks k JOIN projects p ON p.id = k.project_id \
+                 WHERE k.id = a.entity_id AND {project}) \
+               WHEN 'time_entry' THEN EXISTS (SELECT 1 FROM time_entries te JOIN tasks k ON k.id = te.task_id \
+                 JOIN projects p ON p.id = k.project_id WHERE te.id = a.entity_id AND {project}) \
+               WHEN 'client' THEN {client} \
+               WHEN 'user' THEN EXISTS (SELECT 1 FROM users x WHERE x.id = a.entity_id \
+                 AND (x.client_id IS NULL OR {account})) \
+               WHEN 'token' THEN a.actor_id = '{me}' \
+               ELSE false END",
+            me = actor.user_id
+        ));
+    }
+    if conditions.is_empty() {
+        "true".to_owned()
+    } else {
+        conditions.join(" AND ")
+    }
+}
+
+/// The data of a row without what it says of a person's access, unless the caller manages the team: the scope names clients.
+fn without_access(mut data: Value, reads_access: bool) -> Value {
+    if !reads_access && let Some(fields) = data.as_object_mut() {
+        fields.remove("access");
+    }
+    data
+}
+
+/// Newest first, one page. Staff only, each what its profile and its scope leave it ([`seen_rows`]). A key (a task key or a ticket key) that names nothing matches no row.
 /// A call with a
 /// personal token (an AI-facing call) gets no rows of a ticket whose client has no AI consent (milestone M3-C, security review).
 pub async fn list(
@@ -177,11 +243,13 @@ pub async fn list(
         Some(raw) => {
             let mut conn = db.acquire().await?;
             if let Some(number) = tickets::number_of_key(raw) {
-                let id: Option<Uuid> =
-                    sqlx::query_scalar("SELECT id FROM tickets WHERE number = $1")
-                        .bind(number)
-                        .fetch_optional(&mut *conn)
-                        .await?;
+                let id: Option<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
+                    "SELECT t.id FROM tickets t WHERE t.number = $1 AND {}",
+                    access::sees(actor, "t.client_id", "t.project_id")
+                )))
+                .bind(number)
+                .fetch_optional(&mut *conn)
+                .await?;
                 match id {
                     Some(id) => (None, Some(id)),
                     None => {
@@ -198,7 +266,7 @@ pub async fn list(
                         "Use a task key such as WEB-12 or a ticket key such as TK-1001.",
                     )
                 })?;
-                match tasks::find_id(&mut conn, &key).await? {
+                match tasks::find_id(&mut conn, actor, &key).await? {
                     Some(id) => (Some(id), None),
                     None => {
                         return Ok(ActivityList {
@@ -213,26 +281,18 @@ pub async fn list(
     // The task filter takes the task's own rows and the rows of its time entries. Time rows carry the entry's id, so
     // the entries of the task are found through `time_entries.task_id`, and deleted entries stay in the log.
     // A personal token is an AI-facing caller: the rows of tickets without the client's AI consent are left out for it
-    // (`$6` in the count, `$8` in the rows; milestone M3-C, security review).
+    // (`$6`; milestone M3-C, security review).
     let ai_facing = tickets::ai_facing(actor);
-    // The rows of the assistant's settings, of its connections and of the webhooks belong to the administration panel: an administrator's session
-    // reads them, and nothing else does, a personal token included (milestone M6-S, "Activity of the settings"; milestone M6,
+    // The rows of the assistant's settings, of its connections and of the webhooks belong to the administration panel: a session of whoever
+    // manages the integrations reads them, and nothing else does, a personal token included (milestone M6-S, "Activity of the settings"; milestone M6,
     // security review).
-    let settings_hidden = actor.require_admin_session().is_err();
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM activity a \
-         WHERE ($1::text IS NULL OR a.entity_type = $1) \
-           AND ($2::uuid IS NULL OR a.entity_id = $2) \
-           AND ($3::uuid IS NULL OR a.actor_id = $3) \
-           AND ($4::text IS NULL OR a.via = $4) \
-           AND ($5::uuid IS NULL OR ((a.entity_type = 'task' AND a.entity_id = $5) \
-                OR (a.entity_type = 'time_entry' \
-                    AND a.entity_id IN (SELECT te.id FROM time_entries te WHERE te.task_id = $5)))) \
-           AND ($7::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $7)) \
-           AND NOT ($6::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
-                JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
-           AND NOT ($8::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook', 'agent'))",
-    )
+    let settings_hidden = actor
+        .require_in_session(Permission::IntegrationsManage)
+        .is_err();
+    let seen = seen_rows(actor);
+    let total: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*) FROM activity a WHERE {ACTIVITY_FILTERS} AND {seen}"
+    )))
     .bind(filter.entity_type.as_deref())
     .bind(filter.entity_id)
     .bind(filter.actor_id)
@@ -243,36 +303,27 @@ pub async fn list(
     .bind(settings_hidden)
     .fetch_one(db)
     .await?;
-    let rows = sqlx::query_as::<_, ActivityRow>(
+    let rows = sqlx::query_as::<_, ActivityRow>(AssertSqlSafe(format!(
         "SELECT a.id, a.at, a.actor_id, u.name AS actor_name, a.via, a.client_label, \
                 a.entity_type, a.entity_id, a.action, a.data \
          FROM activity a LEFT JOIN users u ON u.id = a.actor_id \
-         WHERE ($1::text IS NULL OR a.entity_type = $1) \
-           AND ($2::uuid IS NULL OR a.entity_id = $2) \
-           AND ($3::uuid IS NULL OR a.actor_id = $3) \
-           AND ($4::text IS NULL OR a.via = $4) \
-           AND ($5::uuid IS NULL OR ((a.entity_type = 'task' AND a.entity_id = $5) \
-                OR (a.entity_type = 'time_entry' \
-                    AND a.entity_id IN (SELECT te.id FROM time_entries te WHERE te.task_id = $5)))) \
-           AND ($9::uuid IS NULL OR (a.entity_type = 'ticket' AND a.entity_id = $9)) \
-           AND NOT ($8::bool AND a.entity_type = 'ticket' AND EXISTS (SELECT 1 FROM tickets t \
-                JOIN clients c ON c.id = t.client_id WHERE t.id = a.entity_id AND NOT c.ai_enabled)) \
-           AND NOT ($10::bool AND a.entity_type IN ('model_connection', 'assistant', 'webhook', 'agent')) \
+         WHERE {ACTIVITY_FILTERS} AND {seen} \
          ORDER BY a.at DESC, a.id DESC \
-         LIMIT $6 OFFSET $7",
-    )
+         LIMIT $9 OFFSET $10"
+    )))
     .bind(filter.entity_type.as_deref())
     .bind(filter.entity_id)
     .bind(filter.actor_id)
     .bind(filter.via)
     .bind(task)
-    .bind(page.limit)
-    .bind(page.offset)
     .bind(ai_facing)
     .bind(ticket)
     .bind(settings_hidden)
+    .bind(page.limit)
+    .bind(page.offset)
     .fetch_all(db)
     .await?;
+    let reads_access = actor.can(Permission::TeamManage);
     Ok(ActivityList {
         items: rows
             .into_iter()
@@ -286,7 +337,7 @@ pub async fn list(
                 entity_type: row.entity_type,
                 entity_id: row.entity_id,
                 action: row.action,
-                data: row.data,
+                data: without_access(row.data, reads_access),
             })
             .collect(),
         total,

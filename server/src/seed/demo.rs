@@ -24,6 +24,7 @@ use crate::{
     auth::passwords,
     config::Config,
     domain::{
+        access::Permission,
         activity::{self, Entry},
         api_tokens::{self, CreateToken},
         attachments::{self, UploadedFile},
@@ -706,6 +707,8 @@ fn actor(
         kind,
         role,
         client_id: client,
+        permissions: Permission::of_role(role),
+        scope_all: true,
         via,
         client_label: label.map(str::to_owned),
         locale: Locale::Es,

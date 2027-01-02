@@ -19,6 +19,7 @@ use crate::{
         tokens::{self, TokenKind},
     },
     domain::{
+        access::Permission,
         activity::{self, Entry},
         api_tokens,
         clients::{self, ClientDto},
@@ -54,6 +55,10 @@ pub struct LoginResponse {
 pub struct MeDto {
     pub user: UserDto,
     pub client: Option<ClientDto>,
+    /// What the profile of a person of the team allows (docs/permissions.md). Empty for a client user.
+    pub permissions: Vec<Permission>,
+    /// False for a person of the team who sees only some clients or projects.
+    pub scope_all: bool,
 }
 
 /// Body of `PATCH /auth/me`. Every field is optional. Unknown fields are refused.
@@ -178,7 +183,12 @@ pub async fn me(db: &PgPool, actor: &Actor) -> Result<MeDto, AppError> {
         Some(client_id) => clients::find(&mut conn, client_id).await?,
         None => None,
     };
-    Ok(MeDto { user, client })
+    Ok(MeDto {
+        user,
+        client,
+        permissions: actor.permissions.clone(),
+        scope_all: actor.scope_all,
+    })
 }
 
 /// Changes the caller's name, language and time zone. Only the fields that are sent change. Any actor may do it.

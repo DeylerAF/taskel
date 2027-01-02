@@ -65,8 +65,9 @@ fn failure_for(error: AppError, item: Option<Item>) -> CallToolResult {
             "Authentication is required. Send a personal token in the Authorization header.".to_owned()
         }
         AppError::Forbidden => {
-            "This account may not do that. Only staff accounts use these tools, and only an administrator may change or \
-             delete another person's time entry. Check the account, then call again."
+            "This account may not do that. Only staff accounts use these tools, and its profile decides what it may \
+             change: working tickets or tasks, managing projects, reading the reports or other people's time. Ask whoever manages \
+             the team, or go on with what this account may do."
                 .to_owned()
         }
         AppError::NotFound => match item {

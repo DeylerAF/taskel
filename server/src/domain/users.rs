@@ -14,6 +14,7 @@ use crate::{
     actor::{Actor, Credential},
     auth::passwords,
     domain::{
+        access::{self, AccessDto, Permission, Scope, ScopeInput},
         activity::{self, Entry},
         agents::AgentAutonomy,
         auth, clients,
@@ -43,11 +44,14 @@ pub struct UserDto {
     pub has_password: bool,
     /// The autonomy of an agent (docs/agents.md); `None` for a person. People see an agent named as one.
     pub agent: Option<AgentAutonomy>,
+    /// What the person may do and where (docs/permissions.md). Only whoever manages the team reads it; `None` for a client user.
+    pub access: Option<AccessDto>,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
-/// Body of `POST /users`. Unknown fields are refused.
+/// Body of `POST /users`. Unknown fields are refused. `profile_id` and `scope` are for the team: without them a member gets the
+/// Member profile, and everybody the whole scope.
 #[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -62,6 +66,10 @@ pub struct CreateUser {
     pub locale: Option<Locale>,
     #[ts(optional = nullable)]
     pub timezone: Option<String>,
+    #[ts(optional = nullable)]
+    pub profile_id: Option<Uuid>,
+    #[ts(optional = nullable)]
+    pub scope: Option<ScopeInput>,
 }
 
 /// Answer of `POST /users`. The invitation link is shown once, to the person who created the user.
@@ -88,6 +96,10 @@ pub struct UpdateUser {
     pub locale: Option<Locale>,
     #[ts(optional = nullable)]
     pub timezone: Option<String>,
+    #[ts(optional = nullable)]
+    pub profile_id: Option<Uuid>,
+    #[ts(optional = nullable)]
+    pub scope: Option<ScopeInput>,
 }
 
 /// A page of [`UserDto`]. Exported to `app/src/types/api` by `scripts/gen-types.sh`.
@@ -169,6 +181,9 @@ pub struct AuthUser {
     pub timezone: String,
     pub user_active: bool,
     pub client_active: Option<bool>,
+    pub scope_all: bool,
+    /// What the profile of a person of the team allows; `None` for a client user.
+    pub permissions: Option<Vec<Permission>>,
 }
 
 impl AuthUser {
@@ -187,6 +202,8 @@ impl AuthUser {
             kind: self.kind,
             role: self.role,
             client_id: self.client_id,
+            permissions: self.permissions.unwrap_or_default(),
+            scope_all: self.scope_all,
             via,
             client_label: None,
             locale: self.locale,
@@ -249,6 +266,7 @@ impl From<UserRow> for UserDto {
             timezone: row.timezone,
             is_active: row.is_active,
             agent: row.agent_autonomy,
+            access: None,
             last_login_at: row.last_login_at,
             created_at: row.created_at,
         }
@@ -258,6 +276,32 @@ impl From<UserRow> for UserDto {
 /// The API view of an account. `None` when it does not exist.
 pub async fn find_dto(conn: &mut PgConnection, id: Uuid) -> Result<Option<UserDto>, AppError> {
     Ok(find_row(conn, id).await?.map(UserDto::from))
+}
+
+/// The API view of accounts for `actor`: whoever manages the team also reads the access of its people.
+async fn shown(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    rows: Vec<UserRow>,
+) -> Result<Vec<UserDto>, AppError> {
+    let mut users: Vec<UserDto> = rows.into_iter().map(UserDto::from).collect();
+    if actor.can(Permission::TeamManage) {
+        let ids: Vec<Uuid> = users.iter().map(|user| user.id).collect();
+        let mut access = access::access_of(conn, &ids).await?;
+        for user in &mut users {
+            user.access = access.remove(&user.id);
+        }
+    }
+    Ok(users)
+}
+
+/// [`shown`] for one account that exists.
+async fn shown_one(conn: &mut PgConnection, actor: &Actor, id: Uuid) -> Result<UserDto, AppError> {
+    let row = find_row(&mut *conn, id).await?.into_iter().collect();
+    shown(conn, actor, row)
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::Internal("a user of this transaction is missing".to_owned()))
 }
 
 /// Checks and normalises the input of a user: trimmed e-mail and name, a canonical time zone, and a role and client that
@@ -297,7 +341,8 @@ pub fn check_kind_role_client(
     }
 }
 
-/// Inserts a user with the given password hash (`None` for no password yet) and returns its id. The e-mail address must
+/// Inserts a user with the given password hash (`None` for no password yet) and returns its id. A person of the team starts with the
+/// profile of its role and the whole scope. The e-mail address must
 /// be free (a `conflict` otherwise).
 async fn insert(
     conn: &mut PgConnection,
@@ -308,8 +353,8 @@ async fn insert(
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO users (id, email, name, password_hash, kind, role, client_id, locale, timezone, \
-                            is_active, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $10)",
+                            is_active, created_at, updated_at, profile_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $10, $11)",
     )
     .bind(id)
     .bind(&new.email)
@@ -321,6 +366,7 @@ async fn insert(
     .bind(new.locale)
     .bind(&new.timezone)
     .bind(now)
+    .bind(access::starting_profile(new.role))
     .execute(conn)
     .await
     .map_err(|err| unique_violation(err, "A user with this e-mail address already exists."))?;
@@ -393,8 +439,9 @@ pub async fn bootstrap_with_password(
 
 /// Creates a user on behalf of `actor` and issues the invitation that lets the user set a password.
 ///
-/// Admins create any user. A client admin creates client users in their own client and cannot touch another client
-/// (`not_found`, so the other client does not show). Members and client users cannot create users. The invitation is a
+/// Whoever manages the team creates its people, with a profile that allows nothing the caller may not do. Whoever manages the accounts
+/// of the clients creates the users of the clients of their scope. A client admin creates client users in their own client and cannot
+/// touch another client (`not_found`, so the other client does not show). Nobody else creates users. The invitation is a
 /// credential, so the call needs a session: a personal token gets `forbidden`, whatever the role, so a leaked token
 /// cannot add an account that signs in with a session of its own.
 pub async fn create(
@@ -406,6 +453,7 @@ pub async fn create(
 ) -> Result<CreatedUser, AppError> {
     actor.require_session()?;
     authorize_create(actor, input.kind, input.role, input.client_id)?;
+    let (profile_id, scope) = (input.profile_id, input.scope);
     let new = prepare(NewUser {
         email: input.email,
         name: input.name,
@@ -419,12 +467,38 @@ pub async fn create(
     })?;
 
     let mut tx = db.begin().await?;
-    if let Some(client_id) = new.client_id
-        && clients::find(&mut tx, client_id).await?.is_none()
-    {
-        return Err(AppError::field("client_id", "Choose an existing client."));
+    if let Some(client_id) = new.client_id {
+        let exists = clients::find(&mut tx, client_id).await?.is_some();
+        // A client outside the scope of the caller is the same as one that does not exist.
+        if !exists || !access::actor_sees(&mut tx, actor, Some(client_id), None).await? {
+            return Err(AppError::field("client_id", "Choose an existing client."));
+        }
     }
+    let given = match access::starting_profile(new.role) {
+        Some(starting) => {
+            let profile = profile_for(Some(new.role), profile_id, starting)?;
+            let scope = match &scope {
+                Some(scope) => access::checked_scope(&mut tx, scope).await?,
+                None => Scope::whole(),
+            };
+            check_given(&mut tx, actor, profile, &scope).await?;
+            Some((profile, scope))
+        }
+        None => {
+            refuse_access(profile_id, scope.as_ref())?;
+            None
+        }
+    };
     let user_id = insert(&mut tx, &new, None, now).await?;
+    let mut data = json!({ "kind": new.kind, "role": new.role, "client_id": new.client_id });
+    if let Some((profile, scope)) = &given {
+        access::write(&mut tx, user_id, *profile, scope, now).await?;
+        data["access"] = json!(
+            access::access_of(&mut tx, &[user_id])
+                .await?
+                .remove(&user_id)
+        );
+    }
     let invite = invites::issue(&mut tx, user_id, Some(actor.user_id), web_url, now).await?;
     activity::record(
         &mut tx,
@@ -435,7 +509,7 @@ pub async fn create(
             entity_type: "user",
             entity_id: Some(user_id),
             action: "user.created",
-            data: json!({ "kind": new.kind, "role": new.role, "client_id": new.client_id }),
+            data,
         },
         now,
     )
@@ -454,9 +528,7 @@ pub async fn create(
         now,
     )
     .await?;
-    let user = find_dto(&mut tx, user_id).await?.ok_or_else(|| {
-        AppError::Internal("a user created in this transaction is missing".to_owned())
-    })?;
+    let user = shown_one(&mut tx, actor, user_id).await?;
     tx.commit().await?;
     Ok(CreatedUser {
         user,
@@ -471,9 +543,9 @@ fn authorize_create(
     role: UserRole,
     client_id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    match actor.role {
-        UserRole::Admin => Ok(()),
-        UserRole::ClientAdmin => {
+    match (actor.kind, actor.role) {
+        (UserKind::Staff, _) => actor.require(managing(kind)),
+        (UserKind::Client, UserRole::ClientAdmin) => {
             if kind != UserKind::Client || role != UserRole::ClientUser {
                 return Err(AppError::Forbidden);
             }
@@ -482,29 +554,101 @@ fn authorize_create(
                 _ => Ok(()),
             }
         }
-        UserRole::Member | UserRole::ClientUser => Err(AppError::Forbidden),
+        (UserKind::Client, _) => Err(AppError::Forbidden),
     }
 }
 
-/// The clients a user list covers. Staff see every user, optionally one client. A client admin sees its own client only:
+/// What a person of the team needs to manage the accounts of `kind`.
+fn managing(kind: UserKind) -> Permission {
+    match kind {
+        UserKind::Staff => Permission::TeamManage,
+        UserKind::Client => Permission::ClientAccounts,
+    }
+}
+
+/// The profile of a request about a person of the team: the one it names, or `otherwise`. A role in the same request must be the one of
+/// the profile: `admin` is the Administrator profile, and `member` any other.
+fn profile_for(
+    role: Option<UserRole>,
+    profile: Option<Uuid>,
+    otherwise: Uuid,
+) -> Result<Uuid, AppError> {
+    let profile = profile.unwrap_or(otherwise);
+    if role.is_some_and(|role| (role == UserRole::Admin) != (profile == access::ADMIN_PROFILE)) {
+        return Err(AppError::field(
+            "role",
+            "This role does not go with this profile.",
+        ));
+    }
+    Ok(profile)
+}
+
+/// A client user has no profile and no scope: its client and its role decide.
+fn refuse_access(profile: Option<Uuid>, scope: Option<&ScopeInput>) -> Result<(), AppError> {
+    let field = if profile.is_some() {
+        "profile_id"
+    } else if scope.is_some() {
+        "scope"
+    } else {
+        return Ok(());
+    };
+    Err(AppError::field(field, "This is only for the team."))
+}
+
+/// Checks the profile and the scope that `actor` gives to somebody: the profile exists, goes with the scope and allows nothing that the
+/// actor may not do. The actor manages the team, so its own scope is the whole company and holds any other.
+async fn check_given(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    profile: Uuid,
+    scope: &Scope,
+) -> Result<(), AppError> {
+    let permissions = access::lock_profile(conn, profile)
+        .await?
+        .ok_or_else(|| AppError::field("profile_id", "Choose an existing profile."))?;
+    actor.require_all(&permissions)?;
+    access::ensure_fit(profile, &permissions, scope)
+}
+
+/// The clients a user list covers. Staff see the team and the users of the clients of their scope, optionally one client. A client admin sees its own client only:
 /// asking for another client is `not_found`. A client user may not list users at all.
 fn list_scope(actor: &Actor, requested: Option<Uuid>) -> Result<Option<Uuid>, AppError> {
     match (actor.kind, actor.role) {
         (UserKind::Staff, _) => Ok(requested),
         (UserKind::Client, UserRole::ClientAdmin) => match requested {
-            Some(client_id) if !actor.can_access_client(client_id) => Err(AppError::NotFound),
+            Some(client_id) if Some(client_id) != actor.client_id => Err(AppError::NotFound),
             _ => Ok(actor.client_id),
         },
         (UserKind::Client, _) => Err(AppError::Forbidden),
     }
 }
 
-/// A client actor sees the accounts of its own client only. Any other account, staff accounts included, is `not_found`.
-fn ensure_visible(actor: &Actor, target: &UserRow) -> Result<(), AppError> {
-    match actor.kind {
-        UserKind::Staff => Ok(()),
-        UserKind::Client if target.client_id == actor.client_id => Ok(()),
-        UserKind::Client => Err(AppError::NotFound),
+/// A client actor sees the accounts of its own client only. Staff see the team and the users of the clients of their scope. Any other
+/// account is `not_found`.
+async fn ensure_visible(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    target: &UserRow,
+) -> Result<(), AppError> {
+    match (actor.kind, target.client_id) {
+        (UserKind::Staff, Some(client_id)) => clients::ensure_visible(conn, actor, client_id).await,
+        (UserKind::Staff, None) => Ok(()),
+        (UserKind::Client, client_id) if client_id == actor.client_id => Ok(()),
+        (UserKind::Client, _) => Err(AppError::NotFound),
+    }
+}
+
+/// A person of the team may change, or issue a link for, the account of `target`: a client user with [`Permission::ClientAccounts`] and
+/// its whole client in the scope, and a person of the team with [`Permission::TeamManage`] and everything that person may do.
+async fn ensure_manages(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    target: &UserRow,
+) -> Result<(), AppError> {
+    actor.require(managing(target.kind))?;
+    match target.client_id {
+        Some(client_id) => clients::ensure_whole(conn, actor, client_id).await,
+        None => actor.require_all(&access::permissions_of(conn, target.id).await?),
     }
 }
 
@@ -532,7 +676,7 @@ pub async fn team_members(
     .await
 }
 
-/// Lists accounts, ordered by name, one page at a time. Staff see every account. A client admin sees its own client's
+/// Lists accounts, ordered by name, one page at a time. Staff see the team and the users of the clients of their scope. A client admin sees its own client's
 /// accounts. A client user gets `forbidden`.
 pub async fn list(
     db: &PgPool,
@@ -542,14 +686,18 @@ pub async fn list(
 ) -> Result<UserList, AppError> {
     let client_scope = list_scope(actor, filter.client_id)?;
     let search = search_pattern(filter.q.as_deref())?;
-    let total: i64 = sqlx::query_scalar(
+    let sees = format!(
+        "(u.client_id IS NULL OR {})",
+        access::sees_client(actor, "u.client_id")
+    );
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM users u \
          WHERE ($1::uuid IS NULL OR u.client_id = $1) \
            AND ($2::text IS NULL OR u.kind = $2) \
            AND ($3::bool IS NULL OR u.is_active = $3) \
            AND ($4::text IS NULL OR u.name ILIKE $4 OR u.email::text ILIKE $4) \
-           AND ($5::bool IS NULL OR (u.agent_autonomy IS NOT NULL) = $5)",
-    )
+           AND ($5::bool IS NULL OR (u.agent_autonomy IS NOT NULL) = $5) AND {sees}"
+    )))
     .bind(client_scope)
     .bind(filter.kind)
     .bind(filter.active)
@@ -557,7 +705,7 @@ pub async fn list(
     .bind(filter.agent)
     .fetch_one(db)
     .await?;
-    let rows = sqlx::query_as::<_, UserRow>(
+    let rows = sqlx::query_as::<_, UserRow>(sqlx::AssertSqlSafe(format!(
         "SELECT u.id, u.email::text AS email, u.name, u.password_hash, u.kind, u.role, u.client_id, \
                 c.name AS client_name, c.is_active AS client_active, u.locale, u.timezone, u.is_active, \
                 u.agent_autonomy, u.last_login_at, u.created_at \
@@ -566,10 +714,10 @@ pub async fn list(
            AND ($2::text IS NULL OR u.kind = $2) \
            AND ($3::bool IS NULL OR u.is_active = $3) \
            AND ($4::text IS NULL OR u.name ILIKE $4 OR u.email::text ILIKE $4) \
-           AND ($7::bool IS NULL OR (u.agent_autonomy IS NOT NULL) = $7) \
+           AND ($7::bool IS NULL OR (u.agent_autonomy IS NOT NULL) = $7) AND {sees} \
          ORDER BY u.name, u.id \
-         LIMIT $5 OFFSET $6",
-    )
+         LIMIT $5 OFFSET $6"
+    )))
     .bind(client_scope)
     .bind(filter.kind)
     .bind(filter.active)
@@ -580,30 +728,31 @@ pub async fn list(
     .fetch_all(db)
     .await?;
     Ok(UserList {
-        items: rows.into_iter().map(UserDto::from).collect(),
+        items: shown(&mut *db.acquire().await?, actor, rows).await?,
         total,
     })
 }
 
-/// Reads one account. Staff read every account and a client admin reads its own client's accounts. Anything else in
+/// Reads one account. Staff read the team and the users of the clients of their scope, and a client admin reads its own client's accounts. Anything else in
 /// scope is `not_found`. A client user may not read accounts: its own account is `/auth/me`, so it gets `forbidden`
 /// for an account of its own client.
 pub async fn read(db: &PgPool, actor: &Actor, id: Uuid) -> Result<UserDto, AppError> {
     let mut conn = db.acquire().await?;
     let row = find_row(&mut conn, id).await?.ok_or(AppError::NotFound)?;
-    ensure_visible(actor, &row)?;
+    ensure_visible(&mut conn, actor, &row).await?;
     if actor.kind == UserKind::Client && actor.role == UserRole::ClientUser {
         return Err(AppError::Forbidden);
     }
-    Ok(UserDto::from(row))
+    shown_one(&mut conn, actor, id).await
 }
 
-/// Edits an account. Admins change any field of any account, within the safety rails below. A client admin changes only
-/// the name and the active flag of a client user of its own client. Everyone else gets `forbidden`, and an account
-/// outside the caller's scope is `not_found`.
+/// Edits an account. Whoever manages the team changes the account of a person who may do nothing more than they may, and whoever manages
+/// the accounts of the clients the ones of their scope, within the safety rails below. A client admin changes only the name and the
+/// active flag of a client user of its own client. Everyone else gets `forbidden`, and an account outside the caller's scope is
+/// `not_found`. A new role, profile or scope of a person of the team needs a session.
 ///
-/// Safety rails (`conflict`): an admin cannot deactivate or demote their own account, and the last active admin cannot
-/// be deactivated or demoted. Deactivating an account revokes its sessions and personal tokens in the same transaction.
+/// Safety rails (`conflict`): nobody deactivates their own account or changes their own access, and the last active admin cannot be
+/// deactivated or demoted. Deactivating an account revokes its sessions and personal tokens in the same transaction.
 /// Only the fields that really change are written, and each kind of change is recorded once.
 pub async fn update(
     db: &PgPool,
@@ -617,12 +766,12 @@ pub async fn update(
     // cannot both count the other admins before either one commits.
     lock_active_admins(&mut tx).await?;
     let current = find_row(&mut tx, id).await?.ok_or(AppError::NotFound)?;
-    ensure_visible(actor, &current)?;
+    ensure_visible(&mut tx, actor, &current).await?;
     // An agent is changed in `/admin/agents` (docs/agents.md), so the account endpoints do not find it.
     if current.agent_autonomy.is_some() {
         return Err(AppError::NotFound);
     }
-    authorize_update(actor, &current, &input)?;
+    authorize_update(&mut tx, actor, &current, &input).await?;
 
     let name = input.name.as_deref().map(validation::name).transpose()?;
     let timezone = input
@@ -638,7 +787,18 @@ pub async fn update(
         ));
     }
     let next_name = name.unwrap_or_else(|| current.name.clone());
-    let next_role = input.role.unwrap_or(current.role);
+    let access = match current.kind {
+        UserKind::Staff => AccessChange::read(&mut tx, actor, &current, &input).await?,
+        UserKind::Client => {
+            refuse_access(input.profile_id, input.scope.as_ref())?;
+            None
+        }
+    };
+    let next_role = match &access {
+        Some(change) => change.role(),
+        None if current.kind == UserKind::Client => input.role.unwrap_or(current.role),
+        None => current.role,
+    };
     let next_locale = input.locale.unwrap_or(current.locale);
     let next_timezone = timezone.unwrap_or_else(|| current.timezone.clone());
     let next_active = input.is_active.unwrap_or(current.is_active);
@@ -649,9 +809,9 @@ pub async fn update(
                 "You cannot deactivate your own account.".to_owned(),
             ));
         }
-        if next_role != UserRole::Admin {
+        if access.is_some() {
             return Err(AppError::Conflict(
-                "You cannot remove your own admin role.".to_owned(),
+                "You cannot change your own access.".to_owned(),
             ));
         }
     }
@@ -677,6 +837,15 @@ pub async fn update(
     if next_timezone != current.timezone {
         changed.push("timezone");
     }
+    let mut data = json!({});
+    if let Some(change) = access {
+        change.push_fields(&mut changed);
+        let before = access::access_of(&mut tx, &[id]).await?.remove(&id);
+        access::write(&mut tx, id, change.profile, &change.scope, now).await?;
+        let after = access::access_of(&mut tx, &[id]).await?.remove(&id);
+        data["access"] = json!({ "old": before, "new": after });
+    }
+    data["fields"] = json!(changed);
     if !changed.is_empty() {
         sqlx::query(
             "UPDATE users SET name = $2, role = $3, locale = $4, timezone = $5, updated_at = $6 WHERE id = $1",
@@ -698,7 +867,7 @@ pub async fn update(
                 entity_type: "user",
                 entity_id: Some(id),
                 action: "user.updated",
-                data: json!({ "fields": changed }),
+                data,
             },
             now,
         )
@@ -732,20 +901,94 @@ pub async fn update(
         )
         .await?;
     }
-    let user = find_dto(&mut tx, id)
-        .await?
-        .ok_or_else(|| AppError::Internal("an updated user is missing".to_owned()))?;
+    let user = shown_one(&mut tx, actor, id).await?;
     tx.commit().await?;
     Ok(user)
 }
 
+/// The profile and the scope that a request gives to a person of the team, when they are not the ones the person has.
+struct AccessChange {
+    profile: Uuid,
+    scope: Scope,
+    /// The ones the person has now.
+    old_profile: Uuid,
+    old_scope: Scope,
+}
+
+impl AccessChange {
+    /// Reads and checks the change that `input` asks for; `None` when the access stays as it is. Without a profile, the role
+    /// `admin` is the Administrator profile, and `member` takes an administrator to the Member profile and leaves anybody else. The
+    /// Administrator profile brings the whole scope.
+    async fn read(
+        conn: &mut PgConnection,
+        actor: &Actor,
+        current: &UserRow,
+        input: &UpdateUser,
+    ) -> Result<Option<Self>, AppError> {
+        let old_profile: Uuid = sqlx::query_scalar("SELECT profile_id FROM users WHERE id = $1")
+            .bind(current.id)
+            .fetch_one(&mut *conn)
+            .await?;
+        let old_scope = access::scope_of(&mut *conn, current.id).await?;
+        let otherwise = match input.role {
+            Some(role) if role != current.role => {
+                access::starting_profile(role).unwrap_or(old_profile)
+            }
+            _ => old_profile,
+        };
+        let profile = profile_for(input.role, input.profile_id, otherwise)?;
+        let scope = match &input.scope {
+            Some(scope) => access::checked_scope(&mut *conn, scope).await?,
+            None if profile == access::ADMIN_PROFILE => Scope::whole(),
+            None => old_scope.clone(),
+        };
+        if profile == old_profile && scope == old_scope {
+            return Ok(None);
+        }
+        actor.require_session()?;
+        check_given(conn, actor, profile, &scope).await?;
+        Ok(Some(Self {
+            profile,
+            scope,
+            old_profile,
+            old_scope,
+        }))
+    }
+
+    fn role(&self) -> UserRole {
+        if self.profile == access::ADMIN_PROFILE {
+            UserRole::Admin
+        } else {
+            UserRole::Member
+        }
+    }
+
+    /// Names what changes, for the activity log.
+    fn push_fields(&self, changed: &mut Vec<&'static str>) {
+        if self.profile != self.old_profile {
+            changed.push("profile");
+        }
+        if self.scope != self.old_scope {
+            changed.push("scope");
+        }
+    }
+}
+
 /// The update rules of the permission table, decided before any value is read.
-fn authorize_update(actor: &Actor, target: &UserRow, input: &UpdateUser) -> Result<(), AppError> {
+async fn authorize_update(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    target: &UserRow,
+    input: &UpdateUser,
+) -> Result<(), AppError> {
     match (actor.kind, actor.role) {
-        (UserKind::Staff, UserRole::Admin) => Ok(()),
+        (UserKind::Staff, _) => ensure_manages(conn, actor, target).await,
         (UserKind::Client, UserRole::ClientAdmin) => {
-            let only_name_and_active =
-                input.role.is_none() && input.locale.is_none() && input.timezone.is_none();
+            let only_name_and_active = input.role.is_none()
+                && input.locale.is_none()
+                && input.timezone.is_none()
+                && input.profile_id.is_none()
+                && input.scope.is_none();
             if target.role == UserRole::ClientUser && only_name_and_active {
                 Ok(())
             } else {
@@ -792,7 +1035,7 @@ async fn other_active_admins(conn: &mut PgConnection, id: Uuid) -> Result<i64, A
 }
 
 /// Issues a new invitation or reset link for an account and cancels its earlier unused links, so only the newest one
-/// works. Admins may do it for any account. A client admin may do it for a client user of its own client who has no
+/// works. Whoever may change the account may do it (see [`update`]). A client admin may do it for a client user of its own client who has no
 /// password yet. A reset (for an account that has a password) is for staff only: its link signs the holder in as the
 /// account, so a client admin could otherwise take over a colleague's account. Anyone else gets `forbidden`, and an
 /// account outside the caller's scope is `not_found`. The link is a credential, so the call needs a session.
@@ -809,13 +1052,13 @@ pub async fn invite(
     // invitations for one account run one after the other (the second one replaces the first).
     lock_row(&mut tx, id).await?;
     let target = find_row(&mut tx, id).await?.ok_or(AppError::NotFound)?;
-    ensure_visible(actor, &target)?;
+    ensure_visible(&mut tx, actor, &target).await?;
     // An agent has no password and never signs in, so it gets no link (docs/agents.md).
     if target.agent_autonomy.is_some() {
         return Err(AppError::NotFound);
     }
     match (actor.kind, actor.role) {
-        (UserKind::Staff, UserRole::Admin) => {}
+        (UserKind::Staff, _) => ensure_manages(&mut tx, actor, &target).await?,
         (UserKind::Client, UserRole::ClientAdmin)
             if target.role == UserRole::ClientUser && target.password_hash.is_none() => {}
         _ => return Err(AppError::Forbidden),

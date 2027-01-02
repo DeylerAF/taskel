@@ -9,6 +9,7 @@ use taskel_server::{
     AppError,
     actor::{Actor, Credential},
     domain::{
+        access::Permission,
         common::{Locale, UserKind, UserRole, Via},
         users::{self, DEFAULT_TIMEZONE, NewUser, UpdateUser},
     },
@@ -381,10 +382,14 @@ async fn an_admin_changes_name_role_and_timezone_and_each_change_is_logged(pool:
     assert_eq!(changed.json()["role"], "admin");
     assert_eq!(changed.json()["locale"], "en");
     assert_eq!(changed.json()["timezone"], "America/Bogota");
+    let data = data_of(&pool, member, "user.updated").await;
+    assert_eq!(data.len(), 1);
     assert_eq!(
-        data_of(&pool, member, "user.updated").await,
-        vec![json!({ "fields": ["name", "role", "locale", "timezone"] })]
+        data[0]["fields"],
+        json!(["name", "role", "locale", "timezone", "profile"])
     );
+    assert_eq!(data[0]["access"]["old"]["profile_builtin"], "member");
+    assert_eq!(data[0]["access"]["new"]["profile_builtin"], "admin");
 
     // The same values again change nothing, so no row is written.
     let same = send(
@@ -589,6 +594,8 @@ async fn the_last_active_admin_stays_even_when_the_guard_is_reached_directly(poo
         kind: UserKind::Staff,
         role: UserRole::Admin,
         client_id: None,
+        permissions: Permission::ALL.to_vec(),
+        scope_all: true,
         via: Via::Web,
         client_label: None,
         locale: Locale::Es,
@@ -605,6 +612,8 @@ async fn the_last_active_admin_stays_even_when_the_guard_is_reached_directly(poo
             is_active: Some(false),
             locale: None,
             timezone: None,
+            profile_id: None,
+            scope: None,
         },
         Utc::now(),
     )
@@ -623,6 +632,8 @@ async fn the_last_active_admin_stays_even_when_the_guard_is_reached_directly(poo
             is_active: None,
             locale: None,
             timezone: None,
+            profile_id: None,
+            scope: None,
         },
         Utc::now(),
     )

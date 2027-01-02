@@ -10,7 +10,7 @@ client answers with one of two buttons: **It works** or **It is still wrong**. A
 - `version` is a commit, a tag or a release: 1 to 64 letters, digits and `. _ + / -`, starting with a letter or a digit. It cannot
   hold a sentence, so it may travel in a webhook.
 - `test_url` is an `http` or `https` address of at most 500 characters, with no user or password.
-- Whoever may publish to the client offers it at once: any staff member in a session, and the agent that holds the ticket. Another
+- Whoever may publish to the client offers it at once: anybody in a session whose profile replies to clients, and the agent that holds the ticket. Another
   token writes a draft, which offers nothing until a person sends it (`docs/agents.md`).
 - Sent, it moves the ticket to `waiting_client`. On a closed or rejected ticket it is `conflict`.
 - Over MCP, `reply_to_ticket` takes `version` and `test_url`.
