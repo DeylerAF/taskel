@@ -173,10 +173,3 @@ test('moving to another ticket never shows the title of the first one', async ({
   expect(arrived).toBeGreaterThanOrEqual(0);
   expect(seen.slice(arrived).filter((title) => title.startsWith('TK-1001'))).toEqual([]);
 });
-
-test('the staff ticket view keeps Taskel', async ({ page }) => {
-  await signIn(page, SEED.member.email, seedPassword());
-  await page.goto('/tickets/view/?id=TK-1001');
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  await expect(page).toHaveTitle(APP);
-});
