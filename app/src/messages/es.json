@@ -817,7 +817,7 @@
   "tickets.taskSubmit": "Crear tarea",
   "tickets.taskCreated": "Tarea creada y vinculada al ticket.",
   "tickets.backToInbox": "Volver a los tickets",
-  "tickets.notFound": "No hay ningún ticket con ese número.",
+  "tickets.notFound": "No hay ningún ticket con esa clave.",
   "tickets.thread": "Conversación y notas",
   "tickets.noMessages": "Todavía no hay mensajes.",
   "tickets.drafts": "Borradores ({count})",
