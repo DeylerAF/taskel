@@ -199,7 +199,7 @@ fn client_message_select() -> String {
     format!(
         "SELECT m.id, a.name AS author_name, COALESCE(a.kind = 'staff', false) AS author_is_staff, \
      COALESCE(a.agent_autonomy IS NOT NULL, false) AS author_is_agent, m.body, COALESCE(m.sent_at, m.created_at) AS sent_at, \
-     {SOLUTION_JSON} AS solution \
+     ({SOLUTION_JSON}) - '{{release,authorized_by_name}}'::text[] AS solution \
      FROM ticket_messages m \
      LEFT JOIN users a ON a.id = m.author_id {JOINS}"
     )
@@ -417,15 +417,16 @@ pub async fn insert(conn: &mut PgConnection, new: &NewMessage) -> Result<Uuid, A
 }
 
 /// The refusal of a public reply sent at once by a caller who may not publish.
-pub const NOT_PUBLISHER_MESSAGE: &str = "With a token, a public reply is a draft that a person sends. Only the agent that holds \
-     this ticket publishes at once.";
+pub const NOT_PUBLISHER_MESSAGE: &str = "With a token, a public reply is a draft that a person sends. The agent that holds \
+     this ticket publishes at once, unless its settings ask for drafts.";
 
 /// The refusal of a public reply sent at once by a person whose profile does not reply to clients.
 pub const NO_REPLY_MESSAGE: &str =
     "Your profile does not reply to clients. Leave a draft, and somebody who does will send it.";
 
 /// True when a staff caller may send a public reply to `ticket`, or send a draft of it (docs/agents.md). The profile must allow
-/// replies to clients ([`Permission::TicketsReply`]). A person in a session then may. An AI-facing call (a personal token, or MCP) may only when its account is an agent and the ticket is assigned to it.
+/// replies to clients ([`Permission::TicketsReply`]). A person in a session then may. An AI-facing call (a personal token, or MCP) may
+/// only when its account is an agent that replies at once (`agents::AgentReplies`) and the ticket is assigned to it.
 pub async fn may_publish(
     conn: &mut PgConnection,
     actor: &Actor,
@@ -437,7 +438,8 @@ pub async fn may_publish(
     if !tickets::ai_facing(actor) {
         return Ok(true);
     }
-    Ok(ticket.assignee_id == Some(actor.user_id) && agents::is_agent(conn, actor.user_id).await?)
+    Ok(ticket.assignee_id == Some(actor.user_id)
+        && agents::replies_directly(conn, actor.user_id).await?)
 }
 
 /// Posts a message to a ticket (`POST /tickets/{key}/messages`).

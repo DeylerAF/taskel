@@ -31,6 +31,9 @@ test('an administrator creates an agent; holding a ticket, it answers the client
   await expect(
     adding.getByText(/^Puede asignarse cualquier ticket sin responsable\./),
   ).toBeVisible();
+  await expect(adding.getByLabel('Publicar lo que el cliente aceptó', { exact: true })).toHaveText(
+    'Espera una autorización',
+  );
   await capture(page, '83-admin-agent-form');
   await adding.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -39,7 +42,9 @@ test('an administrator creates an agent; holding a ticket, it answers the client
   await expect(tokenField).toHaveValue(/^qdp_/);
   const token = await tokenField.inputValue();
   const row = page.getByRole('listitem').filter({ hasText: name });
-  await expect(row.getByText('Toma los tickets libres', { exact: true })).toBeVisible();
+  await expect(row).toContainText(
+    'Toma los tickets libres · Responde directamente · Espera una autorización',
+  );
   await capture(page, '84-admin-agents');
   await page.getByRole('button', { name: 'Ya lo he guardado', exact: true }).click();
   await page.reload();
@@ -73,7 +78,37 @@ test('an administrator creates an agent; holding a ticket, it answers the client
   const clientMessage = client.getByRole('listitem').filter({ hasText: answer });
   await expect(clientMessage.getByText('Agente IA', { exact: true })).toBeVisible();
   await capture(client, '85-portal-agent-reply');
+
+  // It offers a version, the client accepts it, and the release waits for somebody who may authorize it.
+  const offered = await request.post(`/api/v1/tickets/${ticket.key}/messages`, {
+    data: { body: 'Pruébala', visibility: 'public', solution: { version: 'v2.0.0' } },
+    headers: bearer(token),
+  });
+  expect(offered.status()).toBe(201);
+  await client.reload();
+  await client.getByRole('button', { name: 'Funciona', exact: true }).click();
+  await client
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Sí, funciona', exact: true })
+    .click();
+  await expect(client.getByRole('region', { name: 'Aceptado, falta publicarlo' })).toBeVisible();
   await client.close();
+  const member = await browser.newPage();
+  await signIn(member, SEED.member.email, seedPassword());
+  await member.goto(`/tickets/view/?id=${ticket.key}`);
+  await expect(member.getByText(/Falta que una persona autorice su publicación/)).toBeVisible();
+  const authorizing = { name: 'Autorizar la publicación', exact: true };
+  await expect(member.getByRole('button', authorizing)).toHaveCount(0);
+  await member.close();
+  await page.reload();
+  await page.getByRole('button', authorizing).click();
+  await capture(page, '86-authorize-release');
+  await page.getByRole('alertdialog').getByRole('button', authorizing).click();
+  await expect(
+    page.getByText(`Publicación autorizada por ${SEED.admin.name}.`, { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', authorizing)).toHaveCount(0);
+  await capture(page, '86-release-authorized');
 
   // Revoked, the token stops; turned off, the agent shows so.
   await page.goto('/settings/administration/agents/');

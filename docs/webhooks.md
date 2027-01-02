@@ -23,8 +23,9 @@ One `POST` with a JSON body for each change:
 | `ticket.commented` | A public message is sent, by the client or by staff | `message_id` |
 | `ticket.status_changed` | The status changes | `status` |
 | `ticket.assigned` | The assignee changes | `assignee_id`, with `from` and `to` |
-| `ticket.solution_accepted` | The client says that the version it tried works (`docs/solutions.md`) | `message_id`, `version` |
+| `ticket.solution_accepted` | The client says that the version it tried works (`docs/solutions.md`) | `message_id`, `version`, and `release`: `authorized`, `waiting` or `never` |
 | `ticket.solution_rejected` | The client says that it is still wrong; its reason is the message of a `ticket.commented` | `message_id`, `version` |
+| `ticket.release_authorized` | A person authorizes the release of an accepted version that waited for it | `message_id`, `version`, `release`: `authorized` |
 | `task.created` | A task is created | empty |
 | `task.updated` | A task changes | `fields` (names), and `status` or `assignee_id` when they changed |
 | `task.commented` | Somebody comments on a task | `comment_id` |
@@ -37,7 +38,7 @@ One `POST` with a JSON body for each change:
 - Internal notes and drafts are not reported.
 - A webhook marked "An AI reads these changes" gets nothing of a ticket whose client has no AI consent.
 - A webhook may name the staff account that the application uses, such as an agent (`docs/agents.md`). What that account does is not sent back, so two applications do not
-  answer each other for ever.
+  answer each other for ever. What is outside the scope of that account is not sent either (`docs/permissions.md`).
 
 ## Checking a delivery
 

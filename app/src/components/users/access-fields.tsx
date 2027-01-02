@@ -16,40 +16,47 @@ import { useProjects } from '@/hooks/use-projects';
 import { useCan } from '@/lib/auth/auth-provider';
 import { useT } from '@/lib/i18n/i18n-provider';
 import { needsWholeScope, PERMISSION_LABEL_KEYS, profileName } from '@/lib/permissions';
-import type { AccessDto, ScopeInput } from '@/types/api';
+import type { AccessDto, ScopeDto, ScopeInput } from '@/types/api';
 
-/** The access a form writes: one profile, and the whole company or some clients and projects (their ids). */
-export interface AccessValue {
-  profileId: string;
+/** The scope a form writes: the whole company, or some clients and projects (their ids). */
+export interface ScopeValue {
   all: boolean;
   clients: string[];
   projects: string[];
 }
 
-export function accessValue(access: AccessDto): AccessValue {
+/** The access a form writes: one profile and a scope. */
+export interface AccessValue extends ScopeValue {
+  profileId: string;
+}
+
+export function scopeValue(scope: ScopeDto): ScopeValue {
   return {
-    profileId: access.profile_id,
-    all: access.scope.all,
-    clients: access.scope.clients.map((client) => client.id),
-    projects: access.scope.projects.map((project) => project.id),
+    all: scope.all,
+    clients: scope.clients.map((client) => client.id),
+    projects: scope.projects.map((project) => project.id),
   };
 }
 
-export function scopeInput(value: AccessValue): ScopeInput {
+export function accessValue(access: AccessDto): AccessValue {
+  return { profileId: access.profile_id, ...scopeValue(access.scope) };
+}
+
+export function scopeInput(value: ScopeValue): ScopeInput {
   return value.all
     ? { all: true }
     : { all: false, clients: value.clients, projects: value.projects };
 }
 
 /** A limited scope needs at least one client or project. */
-export function scopeIsEmpty(value: AccessValue): boolean {
+export function scopeIsEmpty(value: ScopeValue): boolean {
   return !value.all && value.clients.length === 0 && value.projects.length === 0;
 }
 
 const sameIds = (one: string[], other: string[]) =>
   one.length === other.length && one.every((id) => other.includes(id));
 
-export function sameScope(one: AccessValue, other: AccessValue): boolean {
+export function sameScope(one: ScopeValue, other: ScopeValue): boolean {
   return (
     one.all === other.all &&
     sameIds(one.clients, other.clients) &&
@@ -91,30 +98,12 @@ export function AccessFields({
   const t = useT();
   const can = useCan();
   const profiles = useProfiles();
-  const clients = useClients({ active: true, limit: 200 });
-  const projects = useProjects({ archived: false, limit: 200 });
 
   const offered = (profiles.data?.items ?? []).filter(
     (profile) => profile.id === current?.profile_id || profile.permissions.every(can),
   );
   const chosen = offered.find((profile) => profile.id === value.profileId);
   const whole = chosen !== undefined && needsWholeScope(chosen.permissions);
-  const clientChoices = withHeld(
-    (clients.data?.items ?? []).map((client) => ({ id: client.id, label: client.name })),
-    (current?.scope.clients ?? []).map((client) => ({ id: client.id, label: client.name })),
-  );
-  const projectChoices = withHeld(
-    (projects.data?.items ?? []).map((item) => ({
-      id: item.id,
-      label: `${item.key} · ${item.name}`,
-    })),
-    (current?.scope.projects ?? []).map((item) => ({
-      id: item.id,
-      label: `${item.key} · ${item.name}`,
-    })),
-  );
-  const empty = showErrors && scopeIsEmpty(value);
-
   return (
     <>
       <div className="flex flex-col gap-2">
@@ -162,60 +151,107 @@ export function AccessFields({
           message={showErrors && value.profileId === '' ? t('access.profileEmpty') : undefined}
         />
       </div>
-      <div className="flex flex-col gap-2">
-        <Label htmlFor={`${idPrefix}-scope`}>{t('access.scope')}</Label>
-        <Select
-          value={value.all ? 'all' : 'some'}
-          disabled={disabled || whole}
-          onValueChange={(next) => onChange({ ...value, all: next === 'all' })}
-        >
-          <SelectTrigger
-            id={`${idPrefix}-scope`}
-            className="w-full"
-            aria-describedby={`${idPrefix}-scope-hint`}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t('access.scopeAll')}</SelectItem>
-            <SelectItem value="some">{t('access.scopeSome')}</SelectItem>
-          </SelectContent>
-        </Select>
-        <p id={`${idPrefix}-scope-hint`} className="text-sm text-muted-foreground">
-          {t(
-            whole
-              ? 'access.scopeWhole'
-              : value.all
-                ? 'access.scopeAllHint'
-                : 'access.scopeSomeHint',
-          )}
-        </p>
-        {value.all ? null : (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <ScopeList
-              idPrefix={`${idPrefix}-client`}
-              title={t('access.clients')}
-              choices={clientChoices}
-              chosen={value.clients}
-              disabled={disabled}
-              onChange={(next) => onChange({ ...value, clients: next })}
-            />
-            <ScopeList
-              idPrefix={`${idPrefix}-project`}
-              title={t('access.projects')}
-              choices={projectChoices}
-              chosen={value.projects}
-              disabled={disabled}
-              onChange={(next) => onChange({ ...value, projects: next })}
-            />
-          </div>
-        )}
-        <FieldError
-          id={`${idPrefix}-scope-error`}
-          message={empty ? t('access.scopeEmpty') : undefined}
-        />
-      </div>
+      <ScopeFields
+        idPrefix={idPrefix}
+        value={value}
+        current={current?.scope ?? null}
+        disabled={disabled}
+        whole={whole}
+        showErrors={showErrors}
+        onChange={(scope) => onChange({ ...value, ...scope })}
+      />
     </>
+  );
+}
+
+/** Where somebody works: the whole company, or some clients and projects. `whole` keeps it at everything. */
+export function ScopeFields({
+  idPrefix,
+  value,
+  current = null,
+  disabled = false,
+  whole = false,
+  showErrors,
+  onChange,
+}: {
+  idPrefix: string;
+  value: ScopeValue;
+  /** The scope there is now: its clients and projects stay on offer. */
+  current?: ScopeDto | null;
+  disabled?: boolean;
+  whole?: boolean;
+  showErrors: boolean;
+  onChange: (value: ScopeValue) => void;
+}) {
+  const t = useT();
+  const clients = useClients({ active: true, limit: 200 });
+  const projects = useProjects({ archived: false, limit: 200 });
+  const clientChoices = withHeld(
+    (clients.data?.items ?? []).map((client) => ({ id: client.id, label: client.name })),
+    (current?.clients ?? []).map((client) => ({ id: client.id, label: client.name })),
+  );
+  const projectChoices = withHeld(
+    (projects.data?.items ?? []).map((item) => ({
+      id: item.id,
+      label: `${item.key} · ${item.name}`,
+    })),
+    (current?.projects ?? []).map((item) => ({
+      id: item.id,
+      label: `${item.key} · ${item.name}`,
+    })),
+  );
+  const empty = showErrors && scopeIsEmpty(value);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={`${idPrefix}-scope`}>{t('access.scope')}</Label>
+      <Select
+        value={value.all ? 'all' : 'some'}
+        disabled={disabled || whole}
+        onValueChange={(next) => onChange({ ...value, all: next === 'all' })}
+      >
+        <SelectTrigger
+          id={`${idPrefix}-scope`}
+          className="w-full"
+          aria-describedby={`${idPrefix}-scope-hint`}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{t('access.scopeAll')}</SelectItem>
+          <SelectItem value="some">{t('access.scopeSome')}</SelectItem>
+        </SelectContent>
+      </Select>
+      <p id={`${idPrefix}-scope-hint`} className="text-sm text-muted-foreground">
+        {t(
+          whole ? 'access.scopeWhole' : value.all ? 'access.scopeAllHint' : 'access.scopeSomeHint',
+        )}
+      </p>
+      {value.all ? null : (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <ScopeList
+            idPrefix={`${idPrefix}-client`}
+            title={t('access.clients')}
+            choices={clientChoices}
+            chosen={value.clients}
+            disabled={disabled}
+            onChange={(next) => onChange({ ...value, clients: next })}
+          />
+          <ScopeList
+            idPrefix={`${idPrefix}-project`}
+            title={t('access.projects')}
+            choices={projectChoices}
+            chosen={value.projects}
+            disabled={disabled}
+            onChange={(next) => onChange({ ...value, projects: next })}
+          />
+        </div>
+      )}
+      <FieldError
+        id={`${idPrefix}-scope-error`}
+        message={empty ? t('access.scopeEmpty') : undefined}
+      />
+    </div>
   );
 }
 

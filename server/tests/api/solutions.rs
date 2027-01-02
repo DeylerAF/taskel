@@ -337,3 +337,149 @@ async fn the_agent_that_holds_the_ticket_offers_a_version_through_mcp(pool: PgPo
         .expect("a count");
     assert_eq!(offered, 2, "the draft and the published one");
 }
+
+impl World {
+    /// An agent with these settings that took the ticket: its id and its token.
+    async fn agent(&self, settings: Value) -> (String, String) {
+        let mut body = json!({ "name": "Ticket agent", "autonomy": "all" });
+        for (field, value) in settings.as_object().expect("settings") {
+            body[field] = value.clone();
+        }
+        let reply = self.agents("POST", "", &self.admin, body).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
+        let created = reply.json();
+        let text = |value: &Value| value.as_str().expect("text").to_owned();
+        let (id, token) = (text(&created["agent"]["id"]), text(&created["token"]));
+        let take = json!({ "assignee_id": id });
+        let reply = self.call("PATCH", "", &token, Some(take)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        (id, token)
+    }
+
+    async fn agents(&self, method: &str, path: &str, token: &str, body: Value) -> Reply {
+        let uri = format!("/api/v1/admin/agents{path}");
+        work::call(&self.app, method, &uri, Some(token), Some(body)).await
+    }
+
+    /// `token` offers `version` and the client accepts it: the id of the message and what the team reads of the release.
+    async fn accepted(&self, token: &str, version: &str) -> (String, Value) {
+        let reply = self
+            .call("POST", "/messages", token, Some(offer(version)))
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
+        let message = reply.json()["id"].as_str().expect("an id").to_owned();
+        let reply = self.answer(&self.ana, &message, accepted()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        let release = self.ticket(&self.member).await["solution"]["release"].clone();
+        (message, release)
+    }
+
+    async fn authorize(&self, token: &str, message: &str) -> Reply {
+        let path = format!("/solutions/{message}/release");
+        self.call("POST", &path, token, None).await
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_settings_of_the_agent_decide_who_releases_what_the_client_accepted(pool: PgPool) {
+    let w = World::new(pool).await;
+    let (id, agent) = w.agent(json!({})).await;
+    let set = |releases: &'static str| {
+        let (w, path) = (&w, format!("/{id}"));
+        async move {
+            let body = json!({ "releases": releases });
+            let reply = w.agents("PATCH", &path, &w.admin, body).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+            assert_eq!(reply.json()["releases"], releases);
+        }
+    };
+    let (_, release) = w.accepted(&agent, "v1").await;
+    assert_eq!(release, "waiting", "a new agent asks first");
+    set("alone").await;
+    let (_, release) = w.accepted(&agent, "v2").await;
+    assert_eq!(release, "authorized");
+    set("never").await;
+    let (never, release) = w.accepted(&agent, "v3").await;
+    assert_eq!(release, "never");
+    let reply = w.authorize(&w.admin, &never).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "a person releases it");
+
+    // What a person offers is authorized only when that person could authorize it.
+    assert_eq!(w.accepted(&w.member, "v4").await.1, "waiting");
+    assert_eq!(w.accepted(&w.admin, "v5").await.1, "authorized");
+
+    // The client reads nothing of this, neither in the ticket nor in its messages.
+    let ticket = w.ticket(&w.ana).await;
+    assert_eq!(ticket["solution"]["verdict"], "accepted");
+    assert_eq!(ticket["solution"]["release"], Value::Null);
+    for message in ticket["messages"].as_array().expect("messages") {
+        assert_eq!(message["solution"]["verdict"], "accepted");
+        assert_eq!(message["solution"]["release"], Value::Null, "{message}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_a_person_who_may_authorizes_a_release_and_only_once(pool: PgPool) {
+    let w = World::new(pool).await;
+    let (_, agent) = w.agent(json!({ "releases": "confirm" })).await;
+    let (message, _) = w.accepted(&agent, "8ab4908").await;
+    let owner: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind("owner@example.test")
+        .fetch_one(&w.pool)
+        .await
+        .expect("the administrator");
+    let owner_token = work::personal_token(&w.pool, owner).await;
+    for token in [&w.member, &agent, &owner_token, &w.ana, &w.client_admin] {
+        let reply = w.authorize(token, &message).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text());
+    }
+
+    let reply = w.authorize(&w.admin, &message).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let solution = reply.json()["solution"].clone();
+    assert_eq!(solution["release"], "authorized");
+    assert!(solution["authorized_by_name"].is_string());
+    assert_eq!(
+        w.ticket(&w.ana).await["solution"]["authorized_by_name"],
+        Value::Null
+    );
+    let logged: Value = sqlx::query_scalar(
+        "SELECT data FROM activity WHERE action = 'ticket.release_authorized' AND actor_id = $1",
+    )
+    .bind(owner)
+    .fetch_one(&w.pool)
+    .await
+    .expect("one row");
+    assert_eq!(logged["version"], "8ab4908");
+    assert_eq!(logged["release"], "authorized");
+    let twice = w.authorize(&w.admin, &message).await;
+    assert_eq!(twice.status, StatusCode::CONFLICT);
+
+    // A version that a newer one replaced, and one of a ticket that ended, are authorized no more.
+    let (old, _) = w.accepted(&agent, "v2").await;
+    let (new, _) = w.accepted(&agent, "v3").await;
+    assert_eq!(
+        w.authorize(&w.admin, &old).await.status,
+        StatusCode::CONFLICT
+    );
+    w.status("resolved").await;
+    assert_eq!(
+        w.authorize(&w.admin, &new).await.status,
+        StatusCode::CONFLICT
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_that_was_turned_off_releases_nothing_alone(pool: PgPool) {
+    let w = World::new(pool).await;
+    let (id, agent) = w.agent(json!({ "releases": "alone" })).await;
+    let reply = w
+        .call("POST", "/messages", &agent, Some(offer("v1")))
+        .await
+        .json();
+    let message = reply["id"].as_str().expect("an id");
+    let off = json!({ "is_active": false });
+    w.agents("PATCH", &format!("/{id}"), &w.admin, off).await;
+    w.answer(&w.ana, message, accepted()).await;
+    assert_eq!(w.ticket(&w.member).await["solution"]["release"], "waiting");
+}

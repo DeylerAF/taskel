@@ -30,6 +30,20 @@ client answers with one of two buttons: **It works** or **It is still wrong**. A
 - A comment moves the ticket to `in_progress`, as always, and the version keeps waiting for its answer.
 - Either answer makes the ticket unread for everybody else.
 
+## Authorizing its release
+
+When the client accepts, the version gets a `release`, which only the team and its tokens read:
+
+- `authorized`: it may be released now.
+- `waiting`: a person authorizes it first, with `POST /api/v1/tickets/{key}/solutions/{message_id}/release`, from a session and with
+  `releases_authorize`; anybody else is `forbidden`. It answers the ticket, and `authorized_by_name` says who did it. Only the current
+  version, accepted and waiting, takes it; any other is `conflict`.
+- `never`: the agent does not release it; a person does.
+
+The setting `releases` of the agent that wrote the message decides (`docs/agents.md`). What a person offered is `authorized` when they
+have `releases_authorize`, and `waiting` when they do not. An application that releases reads this and never goes ahead without
+`authorized`.
+
 ## Reading it
 
 `solution` on a ticket is the version that counts now: the newest one sent, with its `verdict` (null while it waits),
@@ -38,4 +52,4 @@ new version, and an old yes does not count for it. `solution` on a message stays
 answered. A client's ticket also has `can_answer_solution`: whether the reader may answer now.
 
 The activity log keeps `ticket.solution_accepted` and `ticket.solution_rejected`, and webhooks report both with `message_id` and
-`version` (`docs/webhooks.md`).
+`version`, the first with `release` too. `ticket.release_authorized` tells of the authorization (`docs/webhooks.md`).

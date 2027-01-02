@@ -85,6 +85,14 @@ export function answerSolution(
   );
 }
 
+/** Authorizes the release of the version that a client accepted. One that does not wait for it is `conflict`. */
+export function authorizeRelease(key: string, messageId: string): Promise<TicketDetailDto> {
+  return api<TicketDetailDto>(
+    `/api/v1/tickets/${encodeURIComponent(key)}/solutions/${encodeURIComponent(messageId)}/release`,
+    { method: 'POST' },
+  );
+}
+
 /**
  * The page of public sent messages older than `before` (a message id), oldest first, as a client sees them: "Show earlier
  * messages" of the portal (`GET /tickets/{key}/messages`, M4-0S).

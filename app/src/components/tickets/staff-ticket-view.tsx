@@ -5,6 +5,7 @@ import { ArrowLeft, Pencil } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { MarkdownText } from '@/components/common/markdown-text';
 import { EditTicketDialog } from '@/components/tickets/edit-ticket-dialog';
+import { ReleaseLine } from '@/components/tickets/release-line';
 import { SolutionLine } from '@/components/tickets/solution-line';
 import { StaffStatusBadge } from '@/components/tickets/ticket-badges';
 import { TicketComposer } from '@/components/tickets/ticket-composer';
@@ -167,7 +168,7 @@ export function StaffTicketView({ ticketKey }: { ticketKey: string }) {
                 </p>
               ) : null}
               {ticket.solution.verdict === 'accepted' ? (
-                <p className="text-sm">{t('solutions.staffAccepted')}</p>
+                <ReleaseLine ticketKey={ticket.key} solution={ticket.solution} />
               ) : null}
             </section>
           ) : null}

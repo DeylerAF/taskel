@@ -896,7 +896,9 @@ async fn client_detail(
     let (messages, messages_total) =
         ticket_messages::public_for_client(conn, id, None, DETAIL_MESSAGES).await?;
     let attachments = attachments::for_client(conn, id).await?;
-    let solution = ticket_solutions::current(conn, id).await?;
+    let solution = ticket_solutions::current(conn, id)
+        .await?
+        .map(SolutionDto::for_client);
     let can_answer_solution = solution
         .as_ref()
         .is_some_and(|solution| solution.verdict.is_none())
